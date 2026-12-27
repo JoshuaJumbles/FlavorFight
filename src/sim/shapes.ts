@@ -1,0 +1,60 @@
+export type ShapeName = 'heart' | 'bolt';
+
+/** Is the point (u, v) inside the shape? Both run 0..1 across the bounding box, v pointing down. */
+type Inside = (u: number, v: number) => boolean;
+
+const heart: Inside = (u, v) => {
+  const x = (u - 0.5) * 2.3;
+  const y = 1.24 - v * 2.26;
+  const a = x * x + y * y - 1;
+  return a * a * a - x * x * y * y * y <= 0;
+};
+
+const BOLT: ReadonlyArray<readonly [number, number]> = [
+  [0.62, 0.0],
+  [0.08, 0.56],
+  [0.42, 0.56],
+  [0.24, 1.0],
+  [0.92, 0.4],
+  [0.58, 0.4],
+  [0.86, 0.0],
+];
+
+const bolt: Inside = (u, v) => {
+  let inside = false;
+  for (let i = 0, j = BOLT.length - 1; i < BOLT.length; j = i++) {
+    const [xi, yi] = BOLT[i];
+    const [xj, yj] = BOLT[j];
+    if (yi > v !== yj > v && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+};
+
+const SHAPES: Record<ShapeName, Inside> = { heart, bolt };
+
+/** A rasterized shape: which cells of a size × size box it covers. */
+export interface Stamp {
+  size: number;
+  /** Offsets (dx, dy) of covered cells from the box's top-left corner. */
+  cells: Array<readonly [number, number]>;
+}
+
+const SAMPLES = 4;
+
+/** Rasterize a shape into a size × size box; a cell is covered when at least half of it is inside. */
+export function rasterize(name: ShapeName, size: number): Stamp {
+  const inside = SHAPES[name];
+  const cells: Array<readonly [number, number]> = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let hits = 0;
+      for (let sy = 0; sy < SAMPLES; sy++) {
+        for (let sx = 0; sx < SAMPLES; sx++) {
+          if (inside((x + (sx + 0.5) / SAMPLES) / size, (y + (sy + 0.5) / SAMPLES) / size)) hits++;
+        }
+      }
+      if (hits * 2 >= SAMPLES * SAMPLES) cells.push([x, y]);
+    }
+  }
+  return { size, cells };
+}

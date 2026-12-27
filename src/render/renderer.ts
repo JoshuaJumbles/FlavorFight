@@ -9,6 +9,8 @@ export interface RenderOptions {
   brightAt: number;
   showGridLines: boolean;
   showValues: boolean;
+  /** Mark cells that are above the cap and so still want to flow. */
+  showOverflow: boolean;
 }
 
 export class Renderer {
@@ -48,6 +50,18 @@ export class Renderer {
         const team = o === NEUTRAL ? undefined : TEAMS[o - 1];
         ctx.fillStyle = cellColor(team, grid.amount[i] / capSub, opts.brightAt);
         ctx.fillRect(x * cell, y * cell, cell - gap, cell - gap);
+      }
+    }
+
+    if (opts.showOverflow) {
+      const dot = Math.max(1, Math.round(cell * 0.3));
+      const inset = Math.floor((cell - gap - dot) / 2);
+      ctx.fillStyle = '#15151a';
+      for (let i = 0; i < grid.size; i++) {
+        if (grid.amount[i] <= capSub) continue;
+        const x = i % grid.cols;
+        const y = (i - x) / grid.cols;
+        ctx.fillRect(x * cell + inset, y * cell + inset, dot, dot);
       }
     }
 

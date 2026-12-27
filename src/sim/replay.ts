@@ -14,6 +14,8 @@ export interface BattleParams extends LiveParams {
   cols: number;
   rows: number;
   seed: number;
+  /** How many teams take part. */
+  teams: number;
 }
 
 /**
@@ -59,7 +61,9 @@ export function parseReplay(text: string): Replay {
     throw new Error('Not a FlavorFight replay file');
   }
   const p = data.params;
-  for (const key of ['cols', 'rows', 'seed', 'cap', 'flowRate', 'neighbors', 'leadToWin'] as const) {
+  // Replays saved before team count was configurable are two-team battles.
+  p.teams ??= 2;
+  for (const key of ['cols', 'rows', 'seed', 'teams', 'cap', 'flowRate', 'neighbors', 'leadToWin'] as const) {
     if (typeof p[key] !== 'number' || !Number.isFinite(p[key])) throw new Error(`Replay is missing "${key}"`);
   }
   if (p.cols < 1 || p.rows < 1 || p.cols > 500 || p.rows > 500) throw new Error('Replay board size is out of range');

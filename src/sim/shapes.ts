@@ -1,4 +1,4 @@
-export type ShapeName = 'heart' | 'bolt';
+export type ShapeName = 'heart' | 'bolt' | 'star';
 
 /** Is the point (u, v) inside the shape? Both run 0..1 across the bounding box, v pointing down. */
 type Inside = (u: number, v: number) => boolean;
@@ -30,7 +30,28 @@ const bolt: Inside = (u, v) => {
   return inside;
 };
 
-const SHAPES: Record<ShapeName, Inside> = { heart, bolt };
+function polygon(points: ReadonlyArray<readonly [number, number]>): Inside {
+  return (u, v) => {
+    let inside = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const [xi, yi] = points[i];
+      const [xj, yj] = points[j];
+      if (yi > v !== yj > v && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+}
+
+/** Five-pointed star, point up. */
+const star = polygon(
+  Array.from({ length: 10 }, (_, n) => {
+    const r = n % 2 === 0 ? 0.52 : 0.23;
+    const a = (Math.PI * n) / 5 - Math.PI / 2;
+    return [0.5 + r * Math.cos(a), 0.54 + r * Math.sin(a)] as const;
+  }),
+);
+
+const SHAPES: Record<ShapeName, Inside> = { heart, bolt, star };
 
 /** A rasterized shape: which cells of a size × size box it covers. */
 export interface Stamp {

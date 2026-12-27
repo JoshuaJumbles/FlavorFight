@@ -1,0 +1,73 @@
+:root {
+  color-scheme: dark;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  background: #15151a;
+  color: #d8d8e0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 16px;
+  /* leave room for the debug panel pinned top-right */
+  padding-right: 280px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: 0.02em;
+}
+
+#score {
+  display: flex;
+  gap: 16px;
+}
+
+.team::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+#hover {
+  color: #9a9aa8;
+  white-space: nowrap;
+}
+
+#stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 280px 16px 16px;
+}
+
+canvas {
+  display: block;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}

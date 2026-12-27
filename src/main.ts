@@ -15,6 +15,7 @@ const params = {
   rows: 50,
   cap: 4,
   seed: 1,
+  teams: 2,
   delivery: 1000,
   shapeCells: 120,
   flyIn: 550,
@@ -46,7 +47,7 @@ const FLOW_SEED_SALT = 0x9e3779b9;
 /** Safety limit for "Settle now" so a bad parameter set cannot hang the page. */
 const SETTLE_LIMIT = 500_000;
 
-let game = new Game(params.cols, params.rows, params.seed);
+let game = new Game(params.cols, params.rows, params.seed, params.teams);
 let flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
 let simSteps = 0;
 /** Winning team once the battle is decided, otherwise -1. */
@@ -68,7 +69,13 @@ const liveParams = (): LiveParams => ({
   neighbors: params.neighbors,
   leadToWin: params.leadToWin,
 });
-const battleParams = (): BattleParams => ({ cols: params.cols, rows: params.rows, seed: params.seed, ...liveParams() });
+const battleParams = (): BattleParams => ({
+  cols: params.cols,
+  rows: params.rows,
+  seed: params.seed,
+  teams: params.teams,
+  ...liveParams(),
+});
 const newLog = (): Replay => ({ version: 1, params: battleParams(), events: [] });
 
 /** Everything done to the board this battle, so it can be replayed. */
@@ -92,7 +99,7 @@ function fit(): void {
 
 /** Start a fresh battle with the current board size and seed. */
 function reset(): void {
-  game = new Game(params.cols, params.rows, params.seed);
+  game = new Game(params.cols, params.rows, params.seed, params.teams);
   flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
   simSteps = 0;
   winner = -1;
@@ -126,21 +133,40 @@ function shapeIcon(team: number): string {
 
 const units = (sub: number): string => (sub / SUB).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
+const scoreEl = document.getElementById('score')!;
+const activeTeams = () => TEAMS.slice(0, params.teams);
+
 function updateStatus(): void {
   const totals = game.grid.totals(TEAMS.length);
-  TEAMS.forEach((team, t) => {
-    const el = document.getElementById(`score-${t}`)!;
+  const active = activeTeams();
+  if (scoreEl.childElementCount !== active.length) {
+    scoreEl.replaceChildren(
+      ...active.map(() => {
+        const el = document.createElement('span');
+        el.className = 'team';
+        return el;
+      }),
+    );
+  }
+  active.forEach((team, t) => {
+    const el = scoreEl.children[t] as HTMLElement;
     el.style.setProperty('--icon', `url(${shapeIcon(t)})`);
     el.textContent = `${team.name} ${units(totals[t])}`;
   });
-  const net = totals[0] - totals[1];
-  const leader = net === 0 ? 'level' : `${TEAMS[net > 0 ? 0 : 1].name} +${units(Math.abs(net))}`;
+  let leader: string;
+  if (params.teams === 2) {
+    const net = totals[0] - totals[1];
+    leader = net === 0 ? 'net level' : `net ${TEAMS[net > 0 ? 0 : 1].name} +${units(Math.abs(net))}`;
+  } else {
+    const { team, rounds } = game.lead();
+    leader = team < 0 ? 'lead tied' : `lead ${TEAMS[team].name} +${rounds} of ${params.leadToWin}`;
+  }
   const capacity = game.grid.size * params.cap * SUB;
   const over = flow.overCap(params.cap * SUB);
   const full = flow.saturatedBy(params.cap * SUB);
   const state = full >= 0 ? `board full: ${TEAMS[full].name}` : over > 0 ? `flowing (${over} cells over cap)` : 'at rest';
   statusEl.textContent =
-    `round ${game.round}${game.lastWinner >= 0 ? ` (${TEAMS[game.lastWinner].name})` : ''} · wins ${game.wins.join('–')} · net ${leader} ` +
+    `round ${game.round}${game.lastWinner >= 0 ? ` (${TEAMS[game.lastWinner].name})` : ''} · wins ${game.wins.slice(0, params.teams).join('–')} · ${leader} ` +
     `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)} · step ${simSteps.toLocaleString()} · ${state}${playbackLabel()}`;
 }
 
@@ -283,7 +309,7 @@ function startReplay(data: Replay): void {
   reset();
   log = { version: 1, params: data.params, events: [...data.events] };
   playback = { data, index: 0, status: 'playing' };
-  refreshGui();
+  syncTeamUi();
 }
 
 function applyEvent(event: ReplayEvent, now: number): void {
@@ -376,9 +402,15 @@ let recordUntilWin = false;
 let stopTimer = 0;
 
 function hudState(): HudState {
+  const shares = boardShares();
   const { team, rounds } = game.lead();
   return {
-    teams: TEAMS.map((t, i) => ({ name: t.name, color: `rgb(${t.rich.join(',')})`, wins: game.wins[i] })),
+    teams: activeTeams().map((t, i) => ({
+      name: t.name,
+      color: `rgb(${t.rich.join(',')})`,
+      wins: game.wins[i],
+      share: shares[i],
+    })),
     round: game.round,
     leadTeam: team,
     leadShare: rounds / params.leadToWin,
@@ -422,10 +454,24 @@ function recordFullBattle(): void {
 const gui = new GUI({ title: 'Debug', width: 250 });
 
 const round = gui.addFolder('Round');
-TEAMS.forEach((team, t) => {
-  round.add({ win: () => winRound(t) }, 'win').name(`${team.name} wins round`);
-});
-round.add({ coinFlip }, 'coinFlip').name('Coin flip round');
+round
+  .add(params, 'teams', [2, 3])
+  .name('teams')
+  .onChange(() => {
+    // A lead is harder to build against two rivals, so three-team battles need a shorter one.
+    params.leadToWin = params.teams === 2 ? 10 : 5;
+    reset();
+    syncTeamUi();
+  });
+const winButtons = TEAMS.map((team, t) => round.add({ win: () => winRound(t) }, 'win').name(`${team.name} wins round`));
+const flipButton = round.add({ coinFlip }, 'coinFlip');
+
+/** Show the round buttons for the teams taking part. */
+function syncTeamUi(): void {
+  winButtons.forEach((button, t) => button.show(t < params.teams));
+  flipButton.name(params.teams === 2 ? 'Coin flip round' : 'Random winner round');
+  refreshGui();
+}
 round.add(params, 'autoPlay').name('auto play (A)').listen();
 round.add(params, 'leadToWin', 1, 30, 1).name('round lead to win').onChange(() => (dirty = true));
 round.add(params, 'roundPause', 0, 2000, 50).name('pause between rounds (ms)');
@@ -527,22 +573,46 @@ new ResizeObserver(fit).observe(stage);
 
 const tugFill = document.getElementById('tug-fill')!;
 const bannerEl = document.getElementById('banner')!;
+/** Fraction of the board's capacity each active team holds. */
+function boardShares(): number[] {
+  const totals = game.grid.totals(TEAMS.length);
+  const capacity = game.grid.size * params.cap * SUB;
+  return activeTeams().map((_, t) => Math.min(1, totals[t] / capacity));
+}
+
 const teamCss = (team: number): string => `rgb(${TEAMS[team].rich.join(',')})`;
 
+const tugEl = document.getElementById('tug')!;
+
 function updateLead(): void {
-  const { team, rounds } = game.lead();
-  const share = Math.min(1, rounds / params.leadToWin) * 50;
-  // Team 0 pulls left, team 1 pulls right.
-  tugFill.style.left = team === 0 ? `${50 - share}%` : '50%';
-  tugFill.style.width = team < 0 ? '0' : `${share}%`;
-  if (team >= 0) tugFill.style.background = teamCss(team);
+  if (params.teams === 2) {
+    // Tug-of-war: team 0 pulls left, team 1 pulls right.
+    if (tugEl.firstElementChild !== tugFill) tugEl.replaceChildren(tugFill);
+    tugEl.classList.remove('shares');
+    const { team, rounds } = game.lead();
+    const share = Math.min(1, rounds / params.leadToWin) * 50;
+    tugFill.style.left = team === 0 ? `${50 - share}%` : '50%';
+    tugFill.style.width = team < 0 ? '0' : `${share}%`;
+    if (team >= 0) tugFill.style.background = teamCss(team);
+  } else {
+    // Each team's share of the board's capacity, side by side.
+    if (!tugEl.classList.contains('shares') || tugEl.childElementCount !== params.teams) {
+      tugEl.classList.add('shares');
+      tugEl.replaceChildren(...activeTeams().map(() => document.createElement('div')));
+    }
+    boardShares().forEach((share, t) => {
+      const el = tugEl.children[t] as HTMLElement;
+      el.style.width = `${share * 100}%`;
+      el.style.background = teamCss(t);
+    });
+  }
 
   bannerEl.hidden = winner < 0;
   if (winner >= 0) {
     bannerEl.style.setProperty('--c', teamCss(winner));
     bannerEl.innerHTML = '<strong></strong><span></span>';
     bannerEl.children[0].textContent = `${TEAMS[winner].name} wins!`;
-    bannerEl.children[1].textContent = `${game.round} rounds · ${game.wins.join('–')}`;
+    bannerEl.children[1].textContent = `${game.round} rounds · ${game.wins.slice(0, params.teams).join('–')}`;
   }
 }
 
@@ -611,5 +681,6 @@ function frame(now: number): void {
 // Handle for poking at the sim from the browser console.
 Object.assign(window, { flavorfight: { currentReplay, startReplay, recorder, params } });
 
+syncTeamUi();
 fit();
 requestAnimationFrame(frame);

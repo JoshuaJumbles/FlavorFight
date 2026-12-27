@@ -137,3 +137,18 @@ canvas {
   font-size: 13px;
   color: #b4b4c0;
 }
+
+/* Three or more teams: the bar shows each team's share of the board instead. */
+#tug.shares {
+  display: flex;
+  overflow: hidden;
+}
+
+#tug.shares::after {
+  display: none;
+}
+
+#tug.shares div {
+  height: 100%;
+  transition: width 0.2s;
+}

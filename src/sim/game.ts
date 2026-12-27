@@ -1,7 +1,7 @@
 import { Grid } from './grid';
 import { Rng } from './rng';
 import { stampForArea, type Stamp } from './shapes';
-import { TEAMS } from './teams';
+import { MAX_TEAMS, MIN_TEAMS, TEAMS } from './teams';
 
 /** A round that has been decided but not yet stamped onto the board. */
 export interface RoundPlan {
@@ -23,7 +23,11 @@ export class Game {
   /** Winner of the most recent round, or -1 before the first. */
   lastWinner = -1;
 
-  constructor(cols: number, rows: number, seed: number) {
+  /** How many teams (the first N of TEAMS) take part in rounds. */
+  readonly teamCount: number;
+
+  constructor(cols: number, rows: number, seed: number, teamCount = 2) {
+    this.teamCount = Math.max(MIN_TEAMS, Math.min(MAX_TEAMS, teamCount));
     this.grid = new Grid(cols, rows);
     this.rng = new Rng(seed);
   }
@@ -74,24 +78,43 @@ export class Game {
     this.lastWinner = plan.team;
   }
 
-  /** 50/50 coin flip for the next round's winner. */
+  /** Pick the next round's winner at random: a coin flip for two teams, an even draw for more. */
   flipTeam(): number {
-    return this.rng.int(TEAMS.length);
-  }
-
-  /** Which team is ahead on rounds and by how many (team is -1 when level). Two-team for now. */
-  lead(): { team: number; rounds: number } {
-    const diff = this.wins[0] - this.wins[1];
-    return { team: diff === 0 ? -1 : diff > 0 ? 0 : 1, rounds: Math.abs(diff) };
+    return this.rng.int(this.teamCount);
   }
 
   /**
-   * Two-team conservation check: flavor is only ever removed by cancelling
-   * against the other team, so the difference in what is on the board must
-   * equal the difference in what was delivered.
+   * Which team is ahead on rounds, and by how many over the runner-up.
+   * Team is -1 when the top spot is tied.
+   */
+  lead(): { team: number; rounds: number } {
+    let best = 0;
+    let second = -1;
+    for (let t = 1; t < this.teamCount; t++) {
+      if (this.wins[t] > this.wins[best]) {
+        second = best;
+        best = t;
+      } else if (second < 0 || this.wins[t] > this.wins[second]) {
+        second = t;
+      }
+    }
+    const rounds = this.wins[best] - this.wins[second];
+    return { team: rounds === 0 ? -1 : best, rounds };
+  }
+
+  /**
+   * Conservation check. Flavor is only ever removed by cancelling against
+   * another flavor, never created. With two flavors on the board that means
+   * the difference between them must equal the difference in what was
+   * delivered. With three or more, cancellation is no longer one-for-one in a
+   * three-way clash, so the check is only that no team holds more than it was given.
    */
   conserved(): boolean {
     const t = this.grid.totals(TEAMS.length);
-    return t[0] - t[1] === this.delivered[0] - this.delivered[1];
+    const used = TEAMS.map((_, i) => i).filter((i) => this.delivered[i] > 0);
+    if (used.length > 2) return t.every((total, i) => total <= this.delivered[i]);
+    const a = used[0] ?? 0;
+    const b = used[1] ?? (a === 0 ? 1 : 0);
+    return t.every((total, i) => i === a || i === b || total === 0) && t[a] - t[b] === this.delivered[a] - this.delivered[b];
   }
 }

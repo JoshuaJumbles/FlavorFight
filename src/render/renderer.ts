@@ -90,17 +90,24 @@ export class Renderer {
 
   /**
    * Draw a round's shape on its way to the board. `t` runs 0..1. It enters
-   * from its team's side (team 0 from the left, others from the right) on a
-   * shallow arc, accelerating into the landing spot.
+   * from its team's side of the board on a shallow arc, accelerating into the landing spot.
    */
   drawFlying(grid: Grid, plan: RoundPlan, t: number): void {
     const { ctx, cell } = this;
     const { stamp, team, left, top } = plan;
     const p = Math.max(0, Math.min(1, t));
     const ease = p * p;
-    const startX = team === 0 ? -stamp.size - 1 : grid.cols + 1;
-    const x = startX + (left - startX) * ease;
-    const y = top - Math.sin(Math.PI * p) * 5;
+    // Entry side by team: left, right, top, bottom.
+    const side = team % 4;
+    let startX = left;
+    let startY = top;
+    if (side === 0) startX = -stamp.size - 1;
+    else if (side === 1) startX = grid.cols + 1;
+    else if (side === 2) startY = -stamp.size - 1;
+    else startY = grid.rows + 1;
+    const arc = Math.sin(Math.PI * p) * 5;
+    const x = startX + (left - startX) * ease - (side >= 2 ? arc : 0);
+    const y = startY + (top - startY) * ease - (side < 2 ? arc : 0);
     const [r, g, b] = TEAMS[team].bright;
     ctx.fillStyle = `rgba(${r},${g},${b},${0.55 + 0.45 * p})`;
     for (const [dx, dy] of stamp.cells) {

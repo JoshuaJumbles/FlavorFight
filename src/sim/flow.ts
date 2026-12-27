@@ -229,14 +229,42 @@ export class Flow {
         out[i] = 0;
       }
     }
-    for (let t = 0; t < inflow.length; t++) {
-      const into = inflow[t];
-      for (let i = 0; i < grid.size; i++) {
-        if (into[i] > 0) {
-          grid.add(i, t, into[i]);
-          into[i] = 0;
+    const teams = inflow.length;
+    for (let i = 0; i < grid.size; i++) {
+      let arriving = 0;
+      let only = -1;
+      for (let t = 0; t < teams; t++) {
+        if (inflow[t][i] > 0) {
+          arriving++;
+          only = t;
         }
       }
+      if (arriving === 0) continue;
+      if (arriving === 1) {
+        grid.add(i, only, inflow[only][i]);
+        inflow[only][i] = 0;
+        continue;
+      }
+      // Several flavors arrive at once. Resolve them together so the result
+      // does not depend on team order: every flavor in the cell loses equally
+      // until one is left, i.e. the largest survives with its margin over the
+      // runner-up. For two flavors this is plain one-for-one cancellation.
+      let best = -1;
+      let bestAmt = 0;
+      let secondAmt = 0;
+      for (let t = 0; t < teams; t++) {
+        const amt = inflow[t][i] + (owner[i] === t + 1 ? amount[i] : 0);
+        inflow[t][i] = 0;
+        if (amt > bestAmt) {
+          secondAmt = bestAmt;
+          bestAmt = amt;
+          best = t;
+        } else if (amt > secondAmt) {
+          secondAmt = amt;
+        }
+      }
+      amount[i] = bestAmt - secondAmt;
+      owner[i] = amount[i] > 0 ? best + 1 : NEUTRAL;
     }
     return moved;
   }

@@ -1,6 +1,7 @@
 /** What the score strip above the board shows in a recorded video. */
 export interface HudState {
-  teams: Array<{ name: string; color: string; wins: number }>;
+  /** `share` is the fraction of the board's capacity the team holds. */
+  teams: Array<{ name: string; color: string; wins: number; share: number }>;
   round: number;
   /** Leading team index, or -1 when level. */
   leadTeam: number;
@@ -75,33 +76,59 @@ export class VideoRecorder {
     ctx.drawImage(board, 0, hudH);
 
     ctx.textBaseline = 'middle';
-    ctx.font = `600 ${18 * s}px ui-sans-serif, system-ui, sans-serif`;
-    const [a, b] = hud.teams;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = a.color;
-    ctx.fillText(`${a.name}  ${a.wins}`, 12 * s, 20 * s);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = b.color;
-    ctx.fillText(`${b.wins}  ${b.name}`, w - 12 * s, 20 * s);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#b4b4c0';
-    ctx.font = `${13 * s}px ui-sans-serif, system-ui, sans-serif`;
-    ctx.fillText(`round ${hud.round}`, w / 2, 20 * s);
-
-    // Tug-of-war bar: fills from the centre toward the leader's side.
     const barY = 40 * s;
     const barH = 6 * s;
     const barX = 12 * s;
     const barW = w - 24 * s;
     ctx.fillStyle = '#2a2a31';
     ctx.fillRect(barX, barY, barW, barH);
-    if (hud.leadTeam >= 0) {
-      const len = (barW / 2) * Math.min(1, hud.leadShare);
-      ctx.fillStyle = hud.teams[hud.leadTeam].color;
-      ctx.fillRect(hud.leadTeam === 0 ? w / 2 - len : w / 2, barY, len, barH);
+
+    if (hud.teams.length === 2) {
+      ctx.font = `600 ${18 * s}px ui-sans-serif, system-ui, sans-serif`;
+      const [a, b] = hud.teams;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = a.color;
+      ctx.fillText(`${a.name}  ${a.wins}`, 12 * s, 20 * s);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = b.color;
+      ctx.fillText(`${b.wins}  ${b.name}`, w - 12 * s, 20 * s);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#b4b4c0';
+      ctx.font = `${13 * s}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.fillText(`round ${hud.round}`, w / 2, 20 * s);
+
+      // Tug-of-war bar: fills from the centre toward the leader's side.
+      if (hud.leadTeam >= 0) {
+        const len = (barW / 2) * Math.min(1, hud.leadShare);
+        ctx.fillStyle = hud.teams[hud.leadTeam].color;
+        ctx.fillRect(hud.leadTeam === 0 ? w / 2 - len : w / 2, barY, len, barH);
+      }
+      ctx.fillStyle = '#9a9aa8';
+      ctx.fillRect(w / 2, barY - 3 * s, s, barH + 6 * s);
+    } else {
+      // Three or more teams: names in columns, round at the right, and a bar
+      // showing each team's share of the board.
+      const roundW = 90 * s;
+      const colW = (w - roundW - 12 * s) / hud.teams.length;
+      ctx.font = `600 ${16 * s}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      hud.teams.forEach((team, i) => {
+        ctx.fillStyle = team.color;
+        ctx.fillText(`${team.name}  ${team.wins}`, 12 * s + colW * i, 20 * s);
+      });
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#b4b4c0';
+      ctx.font = `${13 * s}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.fillText(`round ${hud.round}`, w - 12 * s, 20 * s);
+      let x = barX;
+      for (const team of hud.teams) {
+        const len = barW * Math.max(0, Math.min(1, team.share));
+        ctx.fillStyle = team.color;
+        ctx.fillRect(x, barY, len, barH);
+        x += len;
+      }
     }
-    ctx.fillStyle = '#9a9aa8';
-    ctx.fillRect(w / 2, barY - 3 * s, s, barH + 6 * s);
+    ctx.textAlign = 'center';
 
     if (hud.winner >= 0) {
       const team = hud.teams[hud.winner];

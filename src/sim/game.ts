@@ -12,6 +12,8 @@ export class Game {
   /** Sub-units each team has ever put on the board (rounds and debug brush). */
   readonly delivered: number[] = TEAMS.map(() => 0);
   round = 0;
+  /** Winner of the most recent round, or -1 before the first. */
+  lastWinner = -1;
 
   constructor(cols: number, rows: number, seed: number) {
     this.grid = new Grid(cols, rows);
@@ -52,6 +54,7 @@ export class Game {
     this.stamp(team, left, top, s, total);
     this.wins[team]++;
     this.round++;
+    this.lastWinner = team;
   }
 
   /** 50/50 coin flip for the round winner. Returns the winning team. */
@@ -59,6 +62,12 @@ export class Game {
     const team = this.rng.int(TEAMS.length);
     this.playRound(team, size, total);
     return team;
+  }
+
+  /** Which team is ahead on rounds and by how many (team is -1 when level). Two-team for now. */
+  lead(): { team: number; rounds: number } {
+    const diff = this.wins[0] - this.wins[1];
+    return { team: diff === 0 ? -1 : diff > 0 ? 0 : 1, rounds: Math.abs(diff) };
   }
 
   /**

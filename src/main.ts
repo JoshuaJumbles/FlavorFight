@@ -1,5 +1,6 @@
 import GUI from 'lil-gui';
 import { NEUTRAL, SUB } from './sim/grid';
+import { Flow, type Neighbors } from './sim/flow';
 import { Game } from './sim/game';
 import { TEAMS } from './sim/teams';
 import { Renderer } from './render/renderer';
@@ -13,9 +14,14 @@ const params = {
   seed: 1,
   delivery: 1000,
   shapeSize: 13,
+  running: true,
+  stepsPerFrame: 4,
+  flowRate: 1,
+  neighbors: 8 as Neighbors,
   brightAt: 4,
   showGridLines: true,
   showValues: false,
+  showOverflow: false,
   tool: TOOLS[0] as (typeof TOOLS)[number],
   toolTeam: TEAMS[0].name,
   brushRadius: 2,
@@ -28,7 +34,13 @@ const hoverEl = document.getElementById('hover')!;
 const statusEl = document.getElementById('status')!;
 const renderer = new Renderer(canvas);
 
+const FLOW_SEED_SALT = 0x9e3779b9;
+/** Safety limit for "Settle now" so a bad parameter set cannot hang the page. */
+const SETTLE_LIMIT = 500_000;
+
 let game = new Game(params.cols, params.rows, params.seed);
+let flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
+let simSteps = 0;
 let dirty = true;
 
 function fit(): void {
@@ -42,6 +54,8 @@ function fit(): void {
 /** Start a fresh battle with the current board size and seed. */
 function reset(): void {
   game = new Game(params.cols, params.rows, params.seed);
+  flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
+  simSteps = 0;
   fit();
 }
 
@@ -57,9 +71,28 @@ function updateStatus(): void {
   const net = totals[0] - totals[1];
   const leader = net === 0 ? 'level' : `${TEAMS[net > 0 ? 0 : 1].name} +${units(Math.abs(net))}`;
   const capacity = game.grid.size * params.cap * SUB;
+  const over = flow.overCap(params.cap * SUB);
+  const full = flow.saturatedBy(params.cap * SUB);
+  const state = full >= 0 ? `board full: ${TEAMS[full].name}` : over > 0 ? `flowing (${over} cells over cap)` : 'at rest';
   statusEl.textContent =
     `round ${game.round} · wins ${game.wins.join('–')} · net ${leader} ` +
-    `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)}`;
+    `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)} · step ${simSteps.toLocaleString()} · ${state}`;
+}
+
+const flowOptions = () => ({ capSub: params.cap * SUB, rate: params.flowRate, neighbors: params.neighbors });
+
+/** Advance the overflow by up to `count` steps. Returns false once the board is at rest. */
+function advance(count: number): boolean {
+  for (let n = 0; n < count; n++) {
+    if (flow.step(flowOptions()) === 0) return false;
+    simSteps++;
+    dirty = true;
+  }
+  return true;
+}
+
+function settle(): void {
+  if (advance(SETTLE_LIMIT)) console.warn(`Settle stopped after ${SETTLE_LIMIT} steps without coming to rest`);
 }
 
 const deliverySub = (): number => Math.round(params.delivery * SUB);
@@ -126,6 +159,14 @@ round.add(params, 'shapeSize', 5, 40, 1).name('shape size (cells)');
 round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
 round.add({ reset }, 'reset').name('Reset battle');
 
+const sim = gui.addFolder('Overflow');
+sim.add(params, 'running').name('run (space)').listen();
+sim.add({ step: () => advance(1) }, 'step').name('Step once (→)');
+sim.add({ settle }, 'settle').name('Settle now');
+sim.add(params, 'stepsPerFrame', 1, 200, 1).name('steps per frame');
+sim.add(params, 'flowRate', 0.05, 1, 0.05).name('flow rate');
+sim.add(params, 'neighbors', [4, 8]).name('neighbours');
+
 const board = gui.addFolder('Board');
 board.add(params, 'cols', 8, 120, 1).onFinishChange(reset);
 board.add(params, 'rows', 8, 120, 1).onFinishChange(reset);
@@ -135,6 +176,7 @@ const view = gui.addFolder('View');
 view.add(params, 'brightAt', 1.5, 10, 0.5).name('ramp top (× cap)').onChange(() => (dirty = true));
 view.add(params, 'showGridLines').name('grid lines').onChange(() => (dirty = true));
 view.add(params, 'showValues').name('cell values').onChange(() => (dirty = true));
+view.add(params, 'showOverflow').name('mark cells over cap').onChange(() => (dirty = true));
 view.add({ rampTest }, 'rampTest').name('Colour ramp test');
 
 const tool = gui.addFolder('Click tool');
@@ -179,9 +221,21 @@ canvas.addEventListener('pointermove', handlePointer);
 canvas.addEventListener('pointerup', () => (painting = false));
 canvas.addEventListener('pointerleave', () => (hoverEl.textContent = ''));
 
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if (e.code === 'Space') {
+    params.running = !params.running;
+    e.preventDefault();
+  } else if (e.code === 'ArrowRight') {
+    advance(1);
+    e.preventDefault();
+  }
+});
+
 new ResizeObserver(fit).observe(stage);
 
 function frame(): void {
+  if (params.running) advance(params.stepsPerFrame);
   if (dirty) {
     dirty = false;
     renderer.draw(game.grid, params);

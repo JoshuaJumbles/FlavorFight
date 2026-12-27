@@ -77,3 +77,59 @@ canvas {
   cursor: crosshair;
   image-rendering: pixelated;
 }
+
+/* Tug-of-war bar: fills from the centre toward the leading team's side. */
+#tug {
+  position: relative;
+  height: 6px;
+  margin: 0 280px 0 16px;
+  border-radius: 3px;
+  background: #2a2a31;
+}
+
+#tug::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 1px;
+  height: 12px;
+  background: #9a9aa8;
+}
+
+#tug-fill {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 3px;
+  transition: left 0.2s, width 0.2s;
+}
+
+#stage {
+  position: relative;
+}
+
+#banner {
+  position: absolute;
+  top: 28px;
+  left: calc(50% - 132px);
+  transform: translateX(-50%);
+  padding: 12px 22px;
+  border-radius: 8px;
+  border: 2px solid var(--c);
+  background: rgba(21, 21, 26, 0.88);
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#banner strong {
+  display: block;
+  font-size: 22px;
+  color: var(--c);
+}
+
+#banner span {
+  font-size: 13px;
+  color: #b4b4c0;
+}

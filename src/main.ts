@@ -14,6 +14,9 @@ const params = {
   seed: 1,
   delivery: 1000,
   shapeSize: 13,
+  autoPlay: false,
+  leadToWin: 10,
+  roundPause: 400,
   running: true,
   stepsPerFrame: 4,
   flowRate: 1,
@@ -41,6 +44,10 @@ const SETTLE_LIMIT = 500_000;
 let game = new Game(params.cols, params.rows, params.seed);
 let flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
 let simSteps = 0;
+/** Winning team once the battle is decided, otherwise -1. */
+let winner = -1;
+/** When the board last came to rest (ms), or -1 while it is flowing. */
+let restSince = -1;
 let dirty = true;
 
 function fit(): void {
@@ -56,6 +63,8 @@ function reset(): void {
   game = new Game(params.cols, params.rows, params.seed);
   flow = new Flow(game.grid, TEAMS.length, params.seed ^ FLOW_SEED_SALT);
   simSteps = 0;
+  winner = -1;
+  restSince = -1;
   fit();
 }
 
@@ -75,7 +84,7 @@ function updateStatus(): void {
   const full = flow.saturatedBy(params.cap * SUB);
   const state = full >= 0 ? `board full: ${TEAMS[full].name}` : over > 0 ? `flowing (${over} cells over cap)` : 'at rest';
   statusEl.textContent =
-    `round ${game.round} · wins ${game.wins.join('–')} · net ${leader} ` +
+    `round ${game.round}${game.lastWinner >= 0 ? ` (${TEAMS[game.lastWinner].name})` : ''} · wins ${game.wins.join('–')} · net ${leader} ` +
     `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)} · step ${simSteps.toLocaleString()} · ${state}`;
 }
 
@@ -99,11 +108,13 @@ const deliverySub = (): number => Math.round(params.delivery * SUB);
 const toolTeam = (): number => TEAMS.findIndex((t) => t.name === params.toolTeam);
 
 function winRound(team: number): void {
+  if (winner >= 0) return;
   game.playRound(team, params.shapeSize, deliverySub());
   dirty = true;
 }
 
 function coinFlip(): void {
+  if (winner >= 0) return;
   game.flipRound(params.shapeSize, deliverySub());
   dirty = true;
 }
@@ -154,6 +165,9 @@ TEAMS.forEach((team, t) => {
   round.add({ win: () => winRound(t) }, 'win').name(`${team.name} wins round`);
 });
 round.add({ coinFlip }, 'coinFlip').name('Coin flip round');
+round.add(params, 'autoPlay').name('auto play (A)').listen();
+round.add(params, 'leadToWin', 1, 30, 1).name('round lead to win').onChange(() => (dirty = true));
+round.add(params, 'roundPause', 0, 2000, 50).name('pause between rounds (ms)');
 round.add(params, 'delivery', 50, 5000, 50).name('flavor per round');
 round.add(params, 'shapeSize', 5, 40, 1).name('shape size (cells)');
 round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
@@ -226,6 +240,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') {
     params.running = !params.running;
     e.preventDefault();
+  } else if (e.code === 'KeyA') {
+    params.autoPlay = !params.autoPlay;
   } else if (e.code === 'ArrowRight') {
     advance(1);
     e.preventDefault();
@@ -234,12 +250,63 @@ window.addEventListener('keydown', (e) => {
 
 new ResizeObserver(fit).observe(stage);
 
-function frame(): void {
+const tugFill = document.getElementById('tug-fill')!;
+const bannerEl = document.getElementById('banner')!;
+const teamCss = (team: number): string => `rgb(${TEAMS[team].rich.join(',')})`;
+
+function updateLead(): void {
+  const { team, rounds } = game.lead();
+  const share = Math.min(1, rounds / params.leadToWin) * 50;
+  // Team 0 pulls left, team 1 pulls right.
+  tugFill.style.left = team === 0 ? `${50 - share}%` : '50%';
+  tugFill.style.width = team < 0 ? '0' : `${share}%`;
+  if (team >= 0) tugFill.style.background = teamCss(team);
+
+  bannerEl.hidden = winner < 0;
+  if (winner >= 0) {
+    bannerEl.style.setProperty('--c', teamCss(winner));
+    bannerEl.innerHTML = '<strong></strong><span></span>';
+    bannerEl.children[0].textContent = `${TEAMS[winner].name} wins!`;
+    bannerEl.children[1].textContent = `${game.round} rounds · ${game.wins.join('–')}`;
+  }
+}
+
+/**
+ * The battle loop: while the board flows, do nothing. Once it is at rest,
+ * check for a winner; otherwise (in auto play) pause briefly, flip, and stamp.
+ */
+function battleTick(now: number): void {
+  const capSub = params.cap * SUB;
+  const full = flow.saturatedBy(capSub);
+  if (full < 0 && flow.overCap(capSub) > 0) {
+    restSince = -1;
+    return;
+  }
+  if (restSince < 0) restSince = now;
+  if (winner >= 0) return;
+
+  const { team, rounds } = game.lead();
+  const decided = full >= 0 ? full : rounds >= params.leadToWin ? team : -1;
+  if (decided >= 0) {
+    winner = decided;
+    params.autoPlay = false;
+    dirty = true;
+    return;
+  }
+  if (params.autoPlay && params.running && now - restSince >= params.roundPause) {
+    coinFlip();
+    restSince = -1;
+  }
+}
+
+function frame(now: number): void {
   if (params.running) advance(params.stepsPerFrame);
+  battleTick(now);
   if (dirty) {
     dirty = false;
     renderer.draw(game.grid, params);
     updateStatus();
+    updateLead();
   }
   requestAnimationFrame(frame);
 }

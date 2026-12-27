@@ -1,3 +1,4 @@
+import type { RoundPlan } from '../sim/game';
 import { Grid, NEUTRAL, SUB } from '../sim/grid';
 import { TEAMS } from '../sim/teams';
 import { cellColor } from './colors';
@@ -84,6 +85,42 @@ export class Renderer {
         const label = units >= 10 || cell < 22 ? Math.round(units).toString() : units.toFixed(1);
         ctx.fillText(label, x * cell + cell / 2, y * cell + cell / 2 + 0.5);
       }
+    }
+  }
+
+  /**
+   * Draw a round's shape on its way to the board. `t` runs 0..1. It enters
+   * from its team's side (team 0 from the left, others from the right) on a
+   * shallow arc, accelerating into the landing spot.
+   */
+  drawFlying(grid: Grid, plan: RoundPlan, t: number): void {
+    const { ctx, cell } = this;
+    const { stamp, team, left, top } = plan;
+    const p = Math.max(0, Math.min(1, t));
+    const ease = p * p;
+    const startX = team === 0 ? -stamp.size - 1 : grid.cols + 1;
+    const x = startX + (left - startX) * ease;
+    const y = top - Math.sin(Math.PI * p) * 5;
+    const [r, g, b] = TEAMS[team].bright;
+    ctx.fillStyle = `rgba(${r},${g},${b},${0.55 + 0.45 * p})`;
+    for (const [dx, dy] of stamp.cells) {
+      ctx.fillRect(Math.round((x + dx) * cell), Math.round((y + dy) * cell), cell, cell);
+    }
+  }
+
+  /** Fading white flash over a shape that has just landed. `strength` runs 1..0. */
+  drawFlash(plan: RoundPlan, strength: number): void {
+    const { ctx, cell } = this;
+    const s = Math.max(0, Math.min(1, strength));
+    ctx.fillStyle = `rgba(255,255,255,${0.85 * s * s})`;
+    const grow = Math.round(cell * 0.25 * s);
+    for (const [dx, dy] of plan.stamp.cells) {
+      ctx.fillRect(
+        (plan.left + dx) * cell - grow,
+        (plan.top + dy) * cell - grow,
+        cell + grow * 2,
+        cell + grow * 2,
+      );
     }
   }
 

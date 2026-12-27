@@ -1,5 +1,6 @@
 import type { Neighbors } from './flow';
 import type { Grid } from './grid';
+import type { Team } from './teams';
 
 /** Settings that can change mid-battle and affect the simulation. */
 export interface LiveParams {
@@ -16,6 +17,8 @@ export interface BattleParams extends LiveParams {
   seed: number;
   /** How many teams take part. */
   teams: number;
+  /** Names, colours and shapes at the start of the battle. Absent in older replays, which used the built-in teams. */
+  teamDefs?: Team[];
 }
 
 /**
@@ -28,6 +31,7 @@ export type ReplayEvent =
   | { step: number; type: 'stamp'; team: number; left: number; top: number; cells: number; total: number }
   | { step: number; type: 'paint'; team: number; cx: number; cy: number; radius: number; amount: number }
   | { step: number; type: 'ramp'; max: number }
+  | { step: number; type: 'teams'; teams: Team[] }
   | ({ step: number; type: 'params' } & LiveParams);
 
 export interface Replay {

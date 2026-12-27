@@ -1,16 +1,23 @@
 import GUI from 'lil-gui';
-import { Grid, NEUTRAL, SUB } from './sim/grid';
+import { NEUTRAL, SUB } from './sim/grid';
+import { Game } from './sim/game';
 import { TEAMS } from './sim/teams';
 import { Renderer } from './render/renderer';
+
+const TOOLS = ['Brush', 'Stamp shape'] as const;
 
 const params = {
   cols: 50,
   rows: 50,
   cap: 4,
+  seed: 1,
+  delivery: 1000,
+  shapeSize: 13,
   brightAt: 4,
   showGridLines: true,
   showValues: false,
-  brushTeam: TEAMS[0].name,
+  tool: TOOLS[0] as (typeof TOOLS)[number],
+  toolTeam: TEAMS[0].name,
   brushRadius: 2,
   brushAmount: 2,
 };
@@ -18,41 +25,60 @@ const params = {
 const canvas = document.getElementById('board') as HTMLCanvasElement;
 const stage = document.getElementById('stage')!;
 const hoverEl = document.getElementById('hover')!;
-const netEl = document.getElementById('net')!;
+const statusEl = document.getElementById('status')!;
 const renderer = new Renderer(canvas);
 
-let grid = new Grid(params.cols, params.rows);
+let game = new Game(params.cols, params.rows, params.seed);
 let dirty = true;
 
 function fit(): void {
   const style = getComputedStyle(stage);
   const w = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const h = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-  renderer.fit(grid, w, h);
+  renderer.fit(game.grid, w, h);
   dirty = true;
 }
 
-function rebuild(): void {
-  grid = new Grid(params.cols, params.rows);
+/** Start a fresh battle with the current board size and seed. */
+function reset(): void {
+  game = new Game(params.cols, params.rows, params.seed);
   fit();
 }
 
 const units = (sub: number): string => (sub / SUB).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
-function updateScore(): void {
-  const totals = grid.totals(TEAMS.length);
-  const capacity = grid.size * params.cap * SUB;
+function updateStatus(): void {
+  const totals = game.grid.totals(TEAMS.length);
   TEAMS.forEach((team, t) => {
     const el = document.getElementById(`score-${t}`)!;
     el.style.setProperty('--c', `rgb(${team.rich.join(',')})`);
     el.textContent = `${team.name} ${units(totals[t])}`;
   });
-  netEl.textContent = `board capacity ${units(capacity)}`;
+  const net = totals[0] - totals[1];
+  const leader = net === 0 ? 'level' : `${TEAMS[net > 0 ? 0 : 1].name} +${units(Math.abs(net))}`;
+  const capacity = game.grid.size * params.cap * SUB;
+  statusEl.textContent =
+    `round ${game.round} · wins ${game.wins.join('–')} · net ${leader} ` +
+    `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)}`;
+}
+
+const deliverySub = (): number => Math.round(params.delivery * SUB);
+const toolTeam = (): number => TEAMS.findIndex((t) => t.name === params.toolTeam);
+
+function winRound(team: number): void {
+  game.playRound(team, params.shapeSize, deliverySub());
+  dirty = true;
+}
+
+function coinFlip(): void {
+  game.flipRound(params.shapeSize, deliverySub());
+  dirty = true;
 }
 
 /** Debug pattern: each team's half ramps from empty at the centre to the top of the colour ramp at the edge. */
 function rampTest(): void {
-  grid.clear();
+  reset();
+  const { grid } = game;
   const half = Math.floor(grid.cols / 2);
   const max = params.cap * params.brightAt * SUB;
   for (let y = 0; y < grid.rows; y++) {
@@ -60,51 +86,69 @@ function rampTest(): void {
       const team = x < half ? 0 : 1;
       const span = team === 0 ? half : grid.cols - half;
       const pos = team === 0 ? half - 1 - x : x - half;
-      grid.add(grid.index(x, y), team, Math.round((max * (pos + 1)) / span));
+      game.add(grid.index(x, y), team, Math.round((max * (pos + 1)) / span));
     }
   }
   dirty = true;
 }
 
 function paint(cx: number, cy: number): void {
-  const team = TEAMS.findIndex((t) => t.name === params.brushTeam);
+  const { grid } = game;
+  const team = toolTeam();
   const r = params.brushRadius;
   for (let y = cy - r; y <= cy + r; y++) {
     for (let x = cx - r; x <= cx + r; x++) {
       if (x < 0 || y < 0 || x >= grid.cols || y >= grid.rows) continue;
       if ((x - cx) ** 2 + (y - cy) ** 2 > r * r + 0.5) continue;
-      grid.add(grid.index(x, y), team, Math.round(params.brushAmount * SUB));
+      game.add(grid.index(x, y), team, Math.round(params.brushAmount * SUB));
     }
   }
+  dirty = true;
+}
+
+/** Stamp the tool team's shape centred on a cell (does not count as a round). */
+function stampAt(cx: number, cy: number): void {
+  const half = Math.floor(params.shapeSize / 2);
+  game.stamp(toolTeam(), cx - half, cy - half, params.shapeSize, deliverySub());
   dirty = true;
 }
 
 // --- Debug panel ---
 const gui = new GUI({ title: 'Debug', width: 250 });
 
+const round = gui.addFolder('Round');
+TEAMS.forEach((team, t) => {
+  round.add({ win: () => winRound(t) }, 'win').name(`${team.name} wins round`);
+});
+round.add({ coinFlip }, 'coinFlip').name('Coin flip round');
+round.add(params, 'delivery', 50, 5000, 50).name('flavor per round');
+round.add(params, 'shapeSize', 5, 40, 1).name('shape size (cells)');
+round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
+round.add({ reset }, 'reset').name('Reset battle');
+
 const board = gui.addFolder('Board');
-board.add(params, 'cols', 8, 120, 1).onFinishChange(rebuild);
-board.add(params, 'rows', 8, 120, 1).onFinishChange(rebuild);
+board.add(params, 'cols', 8, 120, 1).onFinishChange(reset);
+board.add(params, 'rows', 8, 120, 1).onFinishChange(reset);
 board.add(params, 'cap', 1, 20, 1).name('cell cap (units)').onChange(() => (dirty = true));
 
 const view = gui.addFolder('View');
 view.add(params, 'brightAt', 1.5, 10, 0.5).name('ramp top (× cap)').onChange(() => (dirty = true));
 view.add(params, 'showGridLines').name('grid lines').onChange(() => (dirty = true));
 view.add(params, 'showValues').name('cell values').onChange(() => (dirty = true));
+view.add({ rampTest }, 'rampTest').name('Colour ramp test');
 
-const brush = gui.addFolder('Brush (click / drag)');
-brush.add(params, 'brushTeam', TEAMS.map((t) => t.name)).name('team');
-brush.add(params, 'brushRadius', 0, 8, 1).name('radius');
-brush.add(params, 'brushAmount', 0.25, 20, 0.25).name('units per cell');
-
-gui.add({ rampTest }, 'rampTest').name('Colour ramp test');
-gui.add({ clear: () => { grid.clear(); dirty = true; } }, 'clear').name('Clear board');
+const tool = gui.addFolder('Click tool');
+tool.add(params, 'tool', TOOLS);
+tool.add(params, 'toolTeam', TEAMS.map((t) => t.name)).name('team');
+tool.add(params, 'brushRadius', 0, 8, 1).name('brush radius');
+tool.add(params, 'brushAmount', 0.25, 20, 0.25).name('brush units per cell');
 
 // --- Pointer ---
 let painting = false;
 let lastCell = -1;
 
 function handlePointer(e: PointerEvent): void {
+  const { grid } = game;
   const c = renderer.cellAt(grid, e.clientX, e.clientY);
   if (!c) {
     hoverEl.textContent = '';
@@ -121,9 +165,14 @@ function handlePointer(e: PointerEvent): void {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
-  painting = true;
-  lastCell = -1;
-  canvas.setPointerCapture(e.pointerId);
+  if (params.tool === 'Stamp shape') {
+    const c = renderer.cellAt(game.grid, e.clientX, e.clientY);
+    if (c) stampAt(c.x, c.y);
+  } else {
+    painting = true;
+    lastCell = -1;
+    canvas.setPointerCapture(e.pointerId);
+  }
   handlePointer(e);
 });
 canvas.addEventListener('pointermove', handlePointer);
@@ -135,8 +184,8 @@ new ResizeObserver(fit).observe(stage);
 function frame(): void {
   if (dirty) {
     dirty = false;
-    renderer.draw(grid, params);
-    updateScore();
+    renderer.draw(game.grid, params);
+    updateStatus();
   }
   requestAnimationFrame(frame);
 }

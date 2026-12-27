@@ -23,7 +23,8 @@ body {
 header {
   display: flex;
   align-items: center;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 6px 24px;
   padding: 10px 16px;
   /* leave room for the debug panel pinned top-right */
   padding-right: 280px;
@@ -40,6 +41,11 @@ h1 {
 #score {
   display: flex;
   gap: 16px;
+  white-space: nowrap;
+}
+
+#status {
+  white-space: nowrap;
 }
 
 .team::before {

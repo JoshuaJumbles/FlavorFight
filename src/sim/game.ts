@@ -1,7 +1,15 @@
 import { Grid } from './grid';
 import { Rng } from './rng';
-import { rasterize } from './shapes';
+import { stampForArea, type Stamp } from './shapes';
 import { TEAMS } from './teams';
+
+/** A round that has been decided but not yet stamped onto the board. */
+export interface RoundPlan {
+  team: number;
+  stamp: Stamp;
+  left: number;
+  top: number;
+}
 
 /** One battle: the board plus the bookkeeping for rounds and conservation. */
 export class Game {
@@ -28,17 +36,16 @@ export class Game {
   }
 
   /**
-   * Stamp a team's shape with its top-left corner at (left, top), spreading
-   * exactly `total` sub-units evenly over the covered cells. The position is
-   * clamped so the whole shape stays on the board and nothing is lost.
+   * Stamp a shape with its top-left corner at (left, top), spreading exactly
+   * `total` sub-units evenly over the covered cells. The position is clamped
+   * so the whole shape stays on the board and nothing is lost.
    */
-  stamp(team: number, left: number, top: number, size: number, total: number): void {
+  stamp(team: number, left: number, top: number, stamp: Stamp, total: number): void {
     const { grid } = this;
-    const s = Math.max(3, Math.min(size, grid.cols, grid.rows));
-    const { cells } = rasterize(TEAMS[team].shape, s);
+    const { cells, size } = stamp;
     if (cells.length === 0) return;
-    const x0 = Math.max(0, Math.min(grid.cols - s, left));
-    const y0 = Math.max(0, Math.min(grid.rows - s, top));
+    const x0 = Math.max(0, Math.min(grid.cols - size, left));
+    const y0 = Math.max(0, Math.min(grid.rows - size, top));
     const base = Math.floor(total / cells.length);
     const extra = total - base * cells.length;
     cells.forEach(([dx, dy], n) => {
@@ -46,22 +53,30 @@ export class Game {
     });
   }
 
-  /** A team wins a round: its shape lands at a seeded random spot. */
-  playRound(team: number, size: number, total: number): void {
-    const s = Math.max(3, Math.min(size, this.grid.cols, this.grid.rows));
-    const left = this.rng.int(this.grid.cols - s + 1);
-    const top = this.rng.int(this.grid.rows - s + 1);
-    this.stamp(team, left, top, s, total);
-    this.wins[team]++;
-    this.round++;
-    this.lastWinner = team;
+  /** The team's shape, sized to cover about `targetCells` cells and to fit the board. */
+  stampFor(team: number, targetCells: number): Stamp {
+    return stampForArea(TEAMS[team].shape, targetCells, Math.min(this.grid.cols, this.grid.rows));
   }
 
-  /** 50/50 coin flip for the round winner. Returns the winning team. */
-  flipRound(size: number, total: number): number {
-    const team = this.rng.int(TEAMS.length);
-    this.playRound(team, size, total);
-    return team;
+  /** Decide where a round winner's shape will land (seeded random), without stamping yet. */
+  planRound(team: number, targetCells: number): RoundPlan {
+    const stamp = this.stampFor(team, targetCells);
+    const left = this.rng.int(this.grid.cols - stamp.size + 1);
+    const top = this.rng.int(this.grid.rows - stamp.size + 1);
+    return { team, stamp, left, top };
+  }
+
+  /** Land a planned round: stamp the flavor and record the win. */
+  commitRound(plan: RoundPlan, total: number): void {
+    this.stamp(plan.team, plan.left, plan.top, plan.stamp, total);
+    this.wins[plan.team]++;
+    this.round++;
+    this.lastWinner = plan.team;
+  }
+
+  /** 50/50 coin flip for the next round's winner. */
+  flipTeam(): number {
+    return this.rng.int(TEAMS.length);
   }
 
   /** Which team is ahead on rounds and by how many (team is -1 when level). Two-team for now. */

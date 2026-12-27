@@ -1,7 +1,8 @@
 import GUI from 'lil-gui';
 import { NEUTRAL, SUB } from './sim/grid';
 import { Flow, type Neighbors } from './sim/flow';
-import { Game } from './sim/game';
+import { Game, type RoundPlan } from './sim/game';
+import { rasterize } from './sim/shapes';
 import { TEAMS } from './sim/teams';
 import { Renderer } from './render/renderer';
 
@@ -13,7 +14,9 @@ const params = {
   cap: 4,
   seed: 1,
   delivery: 1000,
-  shapeSize: 13,
+  shapeCells: 120,
+  flyIn: 550,
+  hold: 350,
   autoPlay: false,
   leadToWin: 10,
   roundPause: 400,
@@ -48,6 +51,13 @@ let simSteps = 0;
 let winner = -1;
 /** When the board last came to rest (ms), or -1 while it is flowing. */
 let restSince = -1;
+/** A decided round whose shape is still flying in. */
+let pending: { plan: RoundPlan; start: number } | null = null;
+/** The stamp that just landed, for the impact flash. */
+let flash: { plan: RoundPlan; start: number } | null = null;
+/** Overflow is held until this time (ms) so a fresh stamp can be read before it melts. */
+let holdUntil = 0;
+const FLASH_MS = 300;
 let dirty = true;
 
 function fit(): void {
@@ -65,7 +75,28 @@ function reset(): void {
   simSteps = 0;
   winner = -1;
   restSince = -1;
+  pending = null;
+  flash = null;
+  holdUntil = 0;
   fit();
+}
+
+const icons = new Map<number, string>();
+
+/** A tiny pixel-art icon of a team's shape in its colour, as a data URL. */
+function shapeIcon(team: number): string {
+  let url = icons.get(team);
+  if (!url) {
+    const { size, cells } = rasterize(TEAMS[team].shape, 11);
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d')!;
+    g.fillStyle = `rgb(${TEAMS[team].rich.join(',')})`;
+    for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
+    url = c.toDataURL();
+    icons.set(team, url);
+  }
+  return url;
 }
 
 const units = (sub: number): string => (sub / SUB).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -74,7 +105,7 @@ function updateStatus(): void {
   const totals = game.grid.totals(TEAMS.length);
   TEAMS.forEach((team, t) => {
     const el = document.getElementById(`score-${t}`)!;
-    el.style.setProperty('--c', `rgb(${team.rich.join(',')})`);
+    el.style.setProperty('--icon', `url(${shapeIcon(t)})`);
     el.textContent = `${team.name} ${units(totals[t])}`;
   });
   const net = totals[0] - totals[1];
@@ -107,15 +138,24 @@ function settle(): void {
 const deliverySub = (): number => Math.round(params.delivery * SUB);
 const toolTeam = (): number => TEAMS.findIndex((t) => t.name === params.toolTeam);
 
+/** Start a round for a team: its shape flies in, then lands. One round at a time. */
 function winRound(team: number): void {
-  if (winner >= 0) return;
-  game.playRound(team, params.shapeSize, deliverySub());
-  dirty = true;
+  if (winner >= 0 || pending) return;
+  pending = { plan: game.planRound(team, params.shapeCells), start: performance.now() };
+  if (params.flyIn <= 0) landPending(pending.start);
 }
 
 function coinFlip(): void {
-  if (winner >= 0) return;
-  game.flipRound(params.shapeSize, deliverySub());
+  if (winner >= 0 || pending) return;
+  winRound(game.flipTeam());
+}
+
+function landPending(now: number): void {
+  if (!pending) return;
+  game.commitRound(pending.plan, deliverySub());
+  flash = { plan: pending.plan, start: now };
+  holdUntil = now + params.hold;
+  pending = null;
   dirty = true;
 }
 
@@ -152,8 +192,9 @@ function paint(cx: number, cy: number): void {
 
 /** Stamp the tool team's shape centred on a cell (does not count as a round). */
 function stampAt(cx: number, cy: number): void {
-  const half = Math.floor(params.shapeSize / 2);
-  game.stamp(toolTeam(), cx - half, cy - half, params.shapeSize, deliverySub());
+  const stamp = game.stampFor(toolTeam(), params.shapeCells);
+  const half = Math.floor(stamp.size / 2);
+  game.stamp(toolTeam(), cx - half, cy - half, stamp, deliverySub());
   dirty = true;
 }
 
@@ -169,7 +210,9 @@ round.add(params, 'autoPlay').name('auto play (A)').listen();
 round.add(params, 'leadToWin', 1, 30, 1).name('round lead to win').onChange(() => (dirty = true));
 round.add(params, 'roundPause', 0, 2000, 50).name('pause between rounds (ms)');
 round.add(params, 'delivery', 50, 5000, 50).name('flavor per round');
-round.add(params, 'shapeSize', 5, 40, 1).name('shape size (cells)');
+round.add(params, 'shapeCells', 20, 400, 5).name('shape area (cells)');
+round.add(params, 'flyIn', 0, 2000, 50).name('fly-in (ms)');
+round.add(params, 'hold', 0, 2000, 50).name('hold before melt (ms)');
 round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
 round.add({ reset }, 'reset').name('Reset battle');
 
@@ -186,6 +229,8 @@ board.add(params, 'cols', 8, 120, 1).onFinishChange(reset);
 board.add(params, 'rows', 8, 120, 1).onFinishChange(reset);
 board.add(params, 'cap', 1, 20, 1).name('cell cap (units)').onChange(() => (dirty = true));
 
+board.close();
+
 const view = gui.addFolder('View');
 view.add(params, 'brightAt', 1.5, 10, 0.5).name('ramp top (× cap)').onChange(() => (dirty = true));
 view.add(params, 'showGridLines').name('grid lines').onChange(() => (dirty = true));
@@ -198,6 +243,7 @@ tool.add(params, 'tool', TOOLS);
 tool.add(params, 'toolTeam', TEAMS.map((t) => t.name)).name('team');
 tool.add(params, 'brushRadius', 0, 8, 1).name('brush radius');
 tool.add(params, 'brushAmount', 0.25, 20, 0.25).name('brush units per cell');
+tool.close();
 
 // --- Pointer ---
 let painting = false;
@@ -276,6 +322,10 @@ function updateLead(): void {
  * check for a winner; otherwise (in auto play) pause briefly, flip, and stamp.
  */
 function battleTick(now: number): void {
+  if (pending) {
+    restSince = -1;
+    return;
+  }
   const capSub = params.cap * SUB;
   const full = flow.saturatedBy(capSub);
   if (full < 0 && flow.overCap(capSub) > 0) {
@@ -300,11 +350,19 @@ function battleTick(now: number): void {
 }
 
 function frame(now: number): void {
-  if (params.running) advance(params.stepsPerFrame);
+  if (pending && now - pending.start >= params.flyIn) landPending(now);
+  if (flash && now - flash.start >= FLASH_MS) {
+    flash = null;
+    dirty = true;
+  }
+  if (params.running && now >= holdUntil) advance(params.stepsPerFrame);
   battleTick(now);
+  if (pending || flash) dirty = true;
   if (dirty) {
     dirty = false;
     renderer.draw(game.grid, params);
+    if (flash) renderer.drawFlash(flash.plan, 1 - (now - flash.start) / FLASH_MS);
+    if (pending) renderer.drawFlying(game.grid, pending.plan, (now - pending.start) / Math.max(1, params.flyIn));
     updateStatus();
     updateLead();
   }

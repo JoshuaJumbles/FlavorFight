@@ -58,3 +58,24 @@ export function rasterize(name: ShapeName, size: number): Stamp {
   }
   return { size, cells };
 }
+
+const areaCache = new Map<string, Stamp>();
+
+/**
+ * Rasterize a shape at whichever box size covers closest to `targetCells`
+ * cells. Shapes fill their boxes very differently (a heart is chunky, a bolt
+ * is thin), so sizing by area keeps every team's stamp at the same density.
+ */
+export function stampForArea(name: ShapeName, targetCells: number, maxSize: number): Stamp {
+  const key = `${name}:${targetCells}:${maxSize}`;
+  let best = areaCache.get(key);
+  if (best) return best;
+  for (let size = 3; size <= Math.max(3, maxSize); size++) {
+    const candidate = rasterize(name, size);
+    if (!best || Math.abs(candidate.cells.length - targetCells) < Math.abs(best.cells.length - targetCells)) {
+      best = candidate;
+    }
+  }
+  areaCache.set(key, best!);
+  return best!;
+}

@@ -16,7 +16,8 @@ function lerp(a: Rgb, b: Rgb, t: number): string {
  */
 export function cellColor(team: Team | undefined, fill: number, brightAt: number): string {
   if (!team || fill <= 0) return lerp(NEUTRAL_COLOR, NEUTRAL_COLOR, 0);
-  if (fill <= 1) return lerp(NEUTRAL_COLOR, team.rich, fill);
+  // Slight lift at the low end so thin flavor still reads against the grey.
+  if (fill <= 1) return lerp(NEUTRAL_COLOR, team.rich, Math.pow(fill, 0.8));
   const t = Math.min(1, (fill - 1) / Math.max(0.0001, brightAt - 1));
   return lerp(team.rich, team.bright, t);
 }

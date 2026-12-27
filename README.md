@@ -8,3 +8,13 @@ An experimental two-team fluid/cellular-automata toy. Jelly (purple) and Marmala
 npm install
 npm run dev
 ```
+
+## Play
+
+Open the debug panel on the right:
+
+- **Auto play** (or press `A`) runs a battle: coin flip, stamp, settle, repeat until one team leads by enough rounds.
+- `Space` pauses the overflow and `→` steps it once.
+- **Replay and video** replays the current battle, saves or loads a replay file, and records the board to a video.
+
+A battle is deterministic: a replay file holds the seed, settings and every event, and playback is checked against a fingerprint of the final board.

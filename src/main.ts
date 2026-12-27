@@ -2,8 +2,10 @@ import GUI from 'lil-gui';
 import { NEUTRAL, SUB } from './sim/grid';
 import { Flow, type Neighbors } from './sim/flow';
 import { Game, type RoundPlan } from './sim/game';
+import { hashGrid, parseReplay, type BattleParams, type LiveParams, type Replay, type ReplayEvent } from './sim/replay';
 import { rasterize } from './sim/shapes';
 import { TEAMS } from './sim/teams';
+import { VideoRecorder, type HudState } from './render/recorder';
 import { Renderer } from './render/renderer';
 
 const TOOLS = ['Brush', 'Stamp shape'] as const;
@@ -52,13 +54,33 @@ let winner = -1;
 /** When the board last came to rest (ms), or -1 while it is flowing. */
 let restSince = -1;
 /** A decided round whose shape is still flying in. */
-let pending: { plan: RoundPlan; start: number } | null = null;
+let pending: { plan: RoundPlan; start: number; cells: number; total?: number } | null = null;
 /** The stamp that just landed, for the impact flash. */
 let flash: { plan: RoundPlan; start: number } | null = null;
 /** Overflow is held until this time (ms) so a fresh stamp can be read before it melts. */
 let holdUntil = 0;
 const FLASH_MS = 300;
 let dirty = true;
+
+const liveParams = (): LiveParams => ({
+  cap: params.cap,
+  flowRate: params.flowRate,
+  neighbors: params.neighbors,
+  leadToWin: params.leadToWin,
+});
+const battleParams = (): BattleParams => ({ cols: params.cols, rows: params.rows, seed: params.seed, ...liveParams() });
+const newLog = (): Replay => ({ version: 1, params: battleParams(), events: [] });
+
+/** Everything done to the board this battle, so it can be replayed. */
+let log = newLog();
+let lastLive = liveParams();
+/** A replay being played back, and how it went. */
+let playback: { data: Replay; index: number; status: 'playing' | 'verified' | 'mismatch' | 'done' } | null = null;
+const replaying = (): boolean => playback?.status === 'playing';
+
+function record(event: ReplayEvent): void {
+  if (!replaying()) log.events.push(event);
+}
 
 function fit(): void {
   const style = getComputedStyle(stage);
@@ -78,6 +100,9 @@ function reset(): void {
   pending = null;
   flash = null;
   holdUntil = 0;
+  log = newLog();
+  lastLive = liveParams();
+  playback = null;
   fit();
 }
 
@@ -116,13 +141,33 @@ function updateStatus(): void {
   const state = full >= 0 ? `board full: ${TEAMS[full].name}` : over > 0 ? `flowing (${over} cells over cap)` : 'at rest';
   statusEl.textContent =
     `round ${game.round}${game.lastWinner >= 0 ? ` (${TEAMS[game.lastWinner].name})` : ''} · wins ${game.wins.join('–')} · net ${leader} ` +
-    `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)} · step ${simSteps.toLocaleString()} · ${state}`;
+    `${game.conserved() ? '✓' : '✗ NOT CONSERVED'} · capacity ${units(capacity)} · step ${simSteps.toLocaleString()} · ${state}${playbackLabel()}`;
+}
+
+function playbackLabel(): string {
+  if (!playback) return '';
+  switch (playback.status) {
+    case 'playing':
+      return ` · REPLAY ${playback.index}/${playback.data.events.length}`;
+    case 'verified':
+      return ' · replay verified ✓';
+    case 'mismatch':
+      return ' · replay MISMATCH ✗';
+    case 'done':
+      return ' · replay finished';
+  }
 }
 
 const flowOptions = () => ({ capSub: params.cap * SUB, rate: params.flowRate, neighbors: params.neighbors });
 
 /** Advance the overflow by up to `count` steps. Returns false once the board is at rest. */
 function advance(count: number): boolean {
+  if (playback && replaying()) {
+    // Never run past the step at which the next recorded event happened.
+    const { data, index } = playback;
+    const stop = index < data.events.length ? data.events[index].step : (data.final?.step ?? Infinity);
+    count = Math.min(count, stop - simSteps);
+  }
   for (let n = 0; n < count; n++) {
     if (flow.step(flowOptions()) === 0) return false;
     simSteps++;
@@ -140,19 +185,22 @@ const toolTeam = (): number => TEAMS.findIndex((t) => t.name === params.toolTeam
 
 /** Start a round for a team: its shape flies in, then lands. One round at a time. */
 function winRound(team: number): void {
-  if (winner >= 0 || pending) return;
-  pending = { plan: game.planRound(team, params.shapeCells), start: performance.now() };
+  if (winner >= 0 || pending || replaying()) return;
+  pending = { plan: game.planRound(team, params.shapeCells), start: performance.now(), cells: params.shapeCells };
   if (params.flyIn <= 0) landPending(pending.start);
 }
 
 function coinFlip(): void {
-  if (winner >= 0 || pending) return;
+  if (winner >= 0 || pending || replaying()) return;
   winRound(game.flipTeam());
 }
 
 function landPending(now: number): void {
   if (!pending) return;
-  game.commitRound(pending.plan, deliverySub());
+  const { plan, cells } = pending;
+  const total = pending.total ?? deliverySub();
+  game.commitRound(plan, total);
+  record({ step: simSteps, type: 'round', team: plan.team, left: plan.left, top: plan.top, cells, total });
   flash = { plan: pending.plan, start: now };
   holdUntil = now + params.hold;
   pending = null;
@@ -161,10 +209,16 @@ function landPending(now: number): void {
 
 /** Debug pattern: each team's half ramps from empty at the centre to the top of the colour ramp at the edge. */
 function rampTest(): void {
+  if (replaying()) return;
   reset();
+  const max = params.cap * params.brightAt * SUB;
+  record({ step: 0, type: 'ramp', max });
+  doRamp(max);
+}
+
+function doRamp(max: number): void {
   const { grid } = game;
   const half = Math.floor(grid.cols / 2);
-  const max = params.cap * params.brightAt * SUB;
   for (let y = 0; y < grid.rows; y++) {
     for (let x = 0; x < grid.cols; x++) {
       const team = x < half ? 0 : 1;
@@ -177,14 +231,19 @@ function rampTest(): void {
 }
 
 function paint(cx: number, cy: number): void {
+  if (replaying()) return;
+  const amount = Math.round(params.brushAmount * SUB);
+  record({ step: simSteps, type: 'paint', team: toolTeam(), cx, cy, radius: params.brushRadius, amount });
+  doPaint(toolTeam(), cx, cy, params.brushRadius, amount);
+}
+
+function doPaint(team: number, cx: number, cy: number, r: number, amount: number): void {
   const { grid } = game;
-  const team = toolTeam();
-  const r = params.brushRadius;
   for (let y = cy - r; y <= cy + r; y++) {
     for (let x = cx - r; x <= cx + r; x++) {
       if (x < 0 || y < 0 || x >= grid.cols || y >= grid.rows) continue;
       if ((x - cx) ** 2 + (y - cy) ** 2 > r * r + 0.5) continue;
-      game.add(grid.index(x, y), team, Math.round(params.brushAmount * SUB));
+      game.add(grid.index(x, y), team, amount);
     }
   }
   dirty = true;
@@ -192,10 +251,171 @@ function paint(cx: number, cy: number): void {
 
 /** Stamp the tool team's shape centred on a cell (does not count as a round). */
 function stampAt(cx: number, cy: number): void {
-  const stamp = game.stampFor(toolTeam(), params.shapeCells);
-  const half = Math.floor(stamp.size / 2);
-  game.stamp(toolTeam(), cx - half, cy - half, stamp, deliverySub());
+  if (replaying()) return;
+  const team = toolTeam();
+  const half = Math.floor(game.stampFor(team, params.shapeCells).size / 2);
+  const event = { team, left: cx - half, top: cy - half, cells: params.shapeCells, total: deliverySub() };
+  record({ step: simSteps, type: 'stamp', ...event });
+  doStamp(event.team, event.left, event.top, event.cells, event.total);
+}
+
+function doStamp(team: number, left: number, top: number, cells: number, total: number): void {
+  game.stamp(team, left, top, game.stampFor(team, cells), total);
   dirty = true;
+}
+
+// --- Replay ---
+
+const atRest = (): boolean => {
+  const capSub = params.cap * SUB;
+  return flow.saturatedBy(capSub) >= 0 || flow.overCap(capSub) === 0;
+};
+
+/** The battle so far as a replay, fingerprinted so playback can be verified. */
+function currentReplay(): Replay {
+  return { ...log, events: [...log.events], final: { step: simSteps, hash: hashGrid(game.grid) } };
+}
+
+function startReplay(data: Replay): void {
+  Object.assign(params, data.params);
+  params.autoPlay = false;
+  params.running = true;
+  reset();
+  log = { version: 1, params: data.params, events: [...data.events] };
+  playback = { data, index: 0, status: 'playing' };
+  refreshGui();
+}
+
+function applyEvent(event: ReplayEvent, now: number): void {
+  switch (event.type) {
+    case 'round': {
+      const plan = { team: event.team, stamp: game.stampFor(event.team, event.cells), left: event.left, top: event.top };
+      pending = { plan, start: now, cells: event.cells, total: event.total };
+      if (params.flyIn <= 0) landPending(now);
+      break;
+    }
+    case 'stamp':
+      doStamp(event.team, event.left, event.top, event.cells, event.total);
+      break;
+    case 'paint':
+      doPaint(event.team, event.cx, event.cy, event.radius, event.amount);
+      break;
+    case 'ramp':
+      doRamp(event.max);
+      break;
+    case 'params':
+      params.cap = event.cap;
+      params.flowRate = event.flowRate;
+      params.neighbors = event.neighbors;
+      params.leadToWin = event.leadToWin;
+      lastLive = liveParams();
+      refreshGui();
+      break;
+  }
+  dirty = true;
+}
+
+/** Feed recorded events back in at the steps they originally happened. */
+function playbackTick(now: number): void {
+  if (!playback || playback.status !== 'playing' || pending) return;
+  const { data } = playback;
+  const finish = (status: 'verified' | 'mismatch' | 'done'): void => {
+    playback!.status = status;
+    lastLive = liveParams();
+    dirty = true;
+  };
+  while (playback.index < data.events.length) {
+    const event = data.events[playback.index];
+    if (event.step > simSteps) {
+      // The board should still be flowing toward this event's step.
+      if (params.running && performance.now() >= holdUntil && atRest()) finish('mismatch');
+      return;
+    }
+    playback.index++;
+    applyEvent(event, now);
+    if (pending) return;
+  }
+  const { final } = data;
+  if (!final) finish('done');
+  else if (simSteps >= final.step) finish(hashGrid(game.grid) === final.hash ? 'verified' : 'mismatch');
+  else if (params.running && performance.now() >= holdUntil && atRest()) finish('mismatch');
+}
+
+function download(blob: Blob, name: string): void {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+function saveReplay(): void {
+  const data = playback && replaying() ? playback.data : currentReplay();
+  download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `flavorfight-seed${data.params.seed}.json`);
+}
+
+const fileInput = document.createElement('input');
+fileInput.type = 'file';
+fileInput.accept = '.json,application/json';
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files?.[0];
+  fileInput.value = '';
+  if (!file) return;
+  try {
+    startReplay(parseReplay(await file.text()));
+  } catch (err) {
+    alert(err instanceof Error ? err.message : 'Could not read that replay file');
+  }
+});
+
+// --- Video ---
+
+const recorder = new VideoRecorder();
+/** Stop recording automatically shortly after a winner is declared. */
+let recordUntilWin = false;
+let stopTimer = 0;
+
+function hudState(): HudState {
+  const { team, rounds } = game.lead();
+  return {
+    teams: TEAMS.map((t, i) => ({ name: t.name, color: `rgb(${t.rich.join(',')})`, wins: game.wins[i] })),
+    round: game.round,
+    leadTeam: team,
+    leadShare: rounds / params.leadToWin,
+    winner,
+  };
+}
+
+async function stopRecording(): Promise<void> {
+  clearTimeout(stopTimer);
+  stopTimer = 0;
+  recordUntilWin = false;
+  if (!recorder.active) return;
+  const blob = await recorder.stop();
+  recordButton.name('Record video');
+  download(blob, `flavorfight-seed${params.seed}.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`);
+}
+
+function toggleRecording(): void {
+  if (recorder.active) {
+    void stopRecording();
+  } else if (!VideoRecorder.supported) {
+    alert('This browser cannot record video from a canvas.');
+  } else {
+    recorder.start(canvas);
+    recordButton.name('■ Stop and save video');
+  }
+}
+
+/** Reset, start recording and auto play; the video saves itself once a winner is declared. */
+function recordFullBattle(): void {
+  if (recorder.active) return;
+  reset();
+  toggleRecording();
+  if (!recorder.active) return;
+  recordUntilWin = true;
+  params.running = true;
+  params.autoPlay = true;
 }
 
 // --- Debug panel ---
@@ -215,6 +435,15 @@ round.add(params, 'flyIn', 0, 2000, 50).name('fly-in (ms)');
 round.add(params, 'hold', 0, 2000, 50).name('hold before melt (ms)');
 round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
 round.add({ reset }, 'reset').name('Reset battle');
+
+const capture = gui.addFolder('Replay and video');
+capture.add({ replay: () => startReplay(playback && replaying() ? playback.data : currentReplay()) }, 'replay').name('Replay this battle');
+capture.add({ saveReplay }, 'saveReplay').name('Save replay file');
+capture.add({ load: () => fileInput.click() }, 'load').name('Load replay file');
+const recordButton = capture.add({ toggleRecording }, 'toggleRecording').name('Record video');
+capture.add({ recordFullBattle }, 'recordFullBattle').name('Record a full battle');
+
+const refreshGui = (): void => gui.controllersRecursive().forEach((c) => c.updateDisplay());
 
 const sim = gui.addFolder('Overflow');
 sim.add(params, 'running').name('run (space)').listen();
@@ -355,8 +584,17 @@ function frame(now: number): void {
     flash = null;
     dirty = true;
   }
+  playbackTick(now);
+  if (!replaying()) {
+    const live = liveParams();
+    if ((Object.keys(live) as Array<keyof LiveParams>).some((k) => live[k] !== lastLive[k])) {
+      record({ step: simSteps, type: 'params', ...live });
+      lastLive = live;
+    }
+  }
   if (params.running && now >= holdUntil) advance(params.stepsPerFrame);
   battleTick(now);
+  if (recordUntilWin && winner >= 0 && !stopTimer) stopTimer = window.setTimeout(() => void stopRecording(), 2500);
   if (pending || flash) dirty = true;
   if (dirty) {
     dirty = false;
@@ -366,8 +604,12 @@ function frame(now: number): void {
     updateStatus();
     updateLead();
   }
+  if (recorder.active) recorder.frame(canvas, hudState());
   requestAnimationFrame(frame);
 }
+
+// Handle for poking at the sim from the browser console.
+Object.assign(window, { flavorfight: { currentReplay, startReplay, recorder, params } });
 
 fit();
 requestAnimationFrame(frame);

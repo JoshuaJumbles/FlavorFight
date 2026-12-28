@@ -1,4 +1,40 @@
 export type ShapeName = 'heart' | 'bolt' | 'star';
+export const SHAPE_NAMES: readonly ShapeName[] = ['heart', 'bolt', 'star'];
+
+/**
+ * A custom shape stored as an n × n bitmap ('1' = inside), e.g. the outline
+ * of an emoji. Stored as data rather than re-drawn so it looks the same on
+ * every machine and travels inside replay files.
+ */
+export interface MaskShape {
+  /** What the mask was made from, for display. */
+  label: string;
+  n: number;
+  rows: string[];
+}
+
+export type Shape = ShapeName | MaskShape;
+
+export const MASK_MIN = 4;
+export const MASK_MAX = 96;
+
+/** Is this value a well-formed shape? Used when reading saved data. */
+export function isShape(value: unknown): value is Shape {
+  if (typeof value === 'string') return (SHAPE_NAMES as readonly string[]).includes(value);
+  if (typeof value !== 'object' || value === null) return false;
+  const m = value as Partial<MaskShape>;
+  return (
+    typeof m.label === 'string' &&
+    typeof m.n === 'number' &&
+    Number.isInteger(m.n) &&
+    m.n >= MASK_MIN &&
+    m.n <= MASK_MAX &&
+    Array.isArray(m.rows) &&
+    m.rows.length === m.n &&
+    m.rows.every((row) => typeof row === 'string' && row.length === m.n && /^[01]+$/.test(row)) &&
+    m.rows.some((row) => row.includes('1'))
+  );
+}
 
 /** Is the point (u, v) inside the shape? Both run 0..1 across the bounding box, v pointing down. */
 type Inside = (u: number, v: number) => boolean;
@@ -63,8 +99,16 @@ export interface Stamp {
 const SAMPLES = 4;
 
 /** Rasterize a shape into a size × size box; a cell is covered when at least half of it is inside. */
-export function rasterize(name: ShapeName, size: number): Stamp {
-  const inside = SHAPES[name];
+function insideOf(shape: Shape): Inside {
+  if (typeof shape === 'string') return SHAPES[shape];
+  const { n, rows } = shape;
+  return (u, v) => rows[Math.min(n - 1, Math.floor(v * n))][Math.min(n - 1, Math.floor(u * n))] === '1';
+}
+
+const shapeKey = (shape: Shape): string => (typeof shape === 'string' ? shape : `mask:${shape.n}:${shape.rows.join('')}`);
+
+export function rasterize(shape: Shape, size: number): Stamp {
+  const inside = insideOf(shape);
   const cells: Array<readonly [number, number]> = [];
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -87,16 +131,19 @@ const areaCache = new Map<string, Stamp>();
  * cells. Shapes fill their boxes very differently (a heart is chunky, a bolt
  * is thin), so sizing by area keeps every team's stamp at the same density.
  */
-export function stampForArea(name: ShapeName, targetCells: number, maxSize: number): Stamp {
-  const key = `${name}:${targetCells}:${maxSize}`;
+export function stampForArea(shape: Shape, targetCells: number, maxSize: number): Stamp {
+  const key = `${shapeKey(shape)}:${targetCells}:${maxSize}`;
   let best = areaCache.get(key);
   if (best) return best;
   for (let size = 3; size <= Math.max(3, maxSize); size++) {
-    const candidate = rasterize(name, size);
+    const candidate = rasterize(shape, size);
+    if (candidate.cells.length === 0) continue;
     if (!best || Math.abs(candidate.cells.length - targetCells) < Math.abs(best.cells.length - targetCells)) {
       best = candidate;
     }
   }
-  areaCache.set(key, best!);
-  return best!;
+  // A shape too thin to cover any cell at any size falls back to a solid block.
+  best ??= { size: 3, cells: [0, 1, 2].flatMap((y) => [0, 1, 2].map((x) => [x, y] as const)) };
+  areaCache.set(key, best);
+  return best;
 }

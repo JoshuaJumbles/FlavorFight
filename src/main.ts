@@ -3,12 +3,22 @@ import { NEUTRAL, SUB } from './sim/grid';
 import { Flow, type Neighbors } from './sim/flow';
 import { Game, type RoundPlan } from './sim/game';
 import { hashGrid, parseReplay, type BattleParams, type LiveParams, type Replay, type ReplayEvent } from './sim/replay';
-import { rasterize } from './sim/shapes';
-import { TEAMS } from './sim/teams';
+import { rasterize, type Shape, type ShapeName } from './sim/shapes';
+import { brightFrom, defaultTeams, NAME_MAX, setTeams, snapshotTeams, TEAMS, type Rgb, type Team } from './sim/teams';
+import { glyphMask } from './render/glyph';
 import { VideoRecorder, type HudState } from './render/recorder';
 import { Renderer } from './render/renderer';
 
 const TOOLS = ['Brush', 'Stamp shape'] as const;
+
+// Custom teams are remembered between visits.
+const TEAMS_KEY = 'flavorfight.teams';
+try {
+  const saved = localStorage.getItem(TEAMS_KEY);
+  if (saved) setTeams(JSON.parse(saved));
+} catch {
+  // Unreadable or blocked storage: carry on with the built-in teams.
+}
 
 const params = {
   cols: 50,
@@ -32,7 +42,7 @@ const params = {
   showValues: false,
   showOverflow: false,
   tool: TOOLS[0] as (typeof TOOLS)[number],
-  toolTeam: TEAMS[0].name,
+  toolTeam: 0,
   brushRadius: 2,
   brushAmount: 2,
 };
@@ -74,6 +84,7 @@ const battleParams = (): BattleParams => ({
   rows: params.rows,
   seed: params.seed,
   teams: params.teams,
+  teamDefs: snapshotTeams(),
   ...liveParams(),
 });
 const newLog = (): Replay => ({ version: 1, params: battleParams(), events: [] });
@@ -207,7 +218,7 @@ function settle(): void {
 }
 
 const deliverySub = (): number => Math.round(params.delivery * SUB);
-const toolTeam = (): number => TEAMS.findIndex((t) => t.name === params.toolTeam);
+const toolTeam = (): number => params.toolTeam;
 
 /** Start a round for a team: its shape flies in, then lands. One round at a time. */
 function winRound(team: number): void {
@@ -303,7 +314,10 @@ function currentReplay(): Replay {
 }
 
 function startReplay(data: Replay): void {
-  Object.assign(params, data.params);
+  const { teamDefs, ...settings } = data.params;
+  Object.assign(params, settings);
+  // Show the battle with the teams it was played with.
+  applyTeams(teamDefs ?? defaultTeams());
   params.autoPlay = false;
   params.running = true;
   reset();
@@ -328,6 +342,9 @@ function applyEvent(event: ReplayEvent, now: number): void {
       break;
     case 'ramp':
       doRamp(event.max);
+      break;
+    case 'teams':
+      applyTeams(event.teams);
       break;
     case 'params':
       params.cap = event.cap;
@@ -469,7 +486,18 @@ const flipButton = round.add({ coinFlip }, 'coinFlip');
 /** Show the round buttons for the teams taking part. */
 function syncTeamUi(): void {
   winButtons.forEach((button, t) => button.show(t < params.teams));
+  winButtons.forEach((button, t) => button.name(`${TEAMS[t].name} wins round`));
   flipButton.name(params.teams === 2 ? 'Coin flip round' : 'Random winner round');
+  teamFolders.forEach((folder, t) => {
+    folder.title(TEAMS[t].name);
+    folder.show(t < params.teams);
+  });
+  const names = TEAMS.map((t) => t.name).join('\n');
+  if (names !== toolTeamNames) {
+    toolTeamNames = names;
+    toolTeamCtl = toolTeamCtl.options(teamOptions()).name('team');
+  }
+  colourNote.text = colourWarning();
   refreshGui();
 }
 round.add(params, 'autoPlay').name('auto play (A)').listen();
@@ -481,6 +509,131 @@ round.add(params, 'flyIn', 0, 2000, 50).name('fly-in (ms)');
 round.add(params, 'hold', 0, 2000, 50).name('hold before melt (ms)');
 round.add(params, 'seed', 1, 9999, 1).onFinishChange(reset);
 round.add({ reset }, 'reset').name('Reset battle');
+
+// --- Team editor ---
+
+const BUILTIN_STAMPS: Record<ShapeName, string> = { heart: 'Heart', bolt: 'Bolt', star: 'Star' };
+const CUSTOM_STAMP = 'Custom (emoji or text)';
+const NEUTRAL_RGB: Rgb = [58, 58, 66];
+
+const toHex = (c: Rgb): string => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+const fromHex = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as unknown as Rgb;
+const colourGap = (a: Rgb, b: Rgb): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** What the editor fields currently show for each team. */
+const forms = TEAMS.map(() => ({ name: '', color: '#000000', stamp: BUILTIN_STAMPS.heart, custom: '' }));
+
+function loadForms(): void {
+  TEAMS.forEach((team, t) => {
+    const form = forms[t];
+    form.name = team.name;
+    form.color = toHex(team.rich);
+    if (typeof team.shape === 'string') {
+      form.stamp = BUILTIN_STAMPS[team.shape];
+    } else {
+      form.stamp = CUSTOM_STAMP;
+      form.custom = team.shape.label;
+    }
+  });
+}
+loadForms();
+
+/** A plain-words warning when team colours would be hard to tell apart on the board. */
+function colourWarning(): string {
+  const active = activeTeams();
+  for (let a = 0; a < active.length; a++) {
+    if (colourGap(active[a].rich, NEUTRAL_RGB) < 45) return `${active[a].name} is hard to see on the empty board`;
+    for (let b = a + 1; b < active.length; b++) {
+      if (colourGap(active[a].rich, active[b].rich) < 70) return `${active[a].name} and ${active[b].name} look alike`;
+    }
+  }
+  return 'colours are distinct';
+}
+
+/** Redraw everything that shows a team's name, colour or shape. */
+function teamsChanged(): void {
+  icons.clear();
+  dirty = true;
+  syncTeamUi();
+}
+
+/** Remember the teams for next visit and note the change in the battle log. */
+function commitTeams(): void {
+  try {
+    localStorage.setItem(TEAMS_KEY, JSON.stringify(snapshotTeams()));
+  } catch {
+    // Storage unavailable: the teams still apply for this visit.
+  }
+  if (replaying()) return;
+  if (log.events.length === 0 && simSteps === 0) log.params.teamDefs = snapshotTeams();
+  else record({ step: simSteps, type: 'teams', teams: snapshotTeams() });
+}
+
+let commitTimer = 0;
+
+/** Replace the teams wholesale (a replay's teams, or the defaults) without saving them. */
+function applyTeams(teams: Team[]): void {
+  setTeams(teams);
+  loadForms();
+  teamsChanged();
+}
+
+/** Apply one team's editor fields. `settling` is true while a colour is still being dragged. */
+function editTeam(t: number, settling = false): void {
+  if (replaying()) {
+    loadForms();
+    refreshGui();
+    return;
+  }
+  const team = TEAMS[t];
+  const form = forms[t];
+  let shape: Shape = team.shape;
+  if (form.stamp === CUSTOM_STAMP) {
+    const mask = glyphMask(form.custom.slice(0, 8));
+    if (mask) shape = mask;
+  } else {
+    shape = (Object.keys(BUILTIN_STAMPS) as ShapeName[]).find((k) => BUILTIN_STAMPS[k] === form.stamp) ?? team.shape;
+  }
+  // A shape already flying in was planned with the old stamp, so land it first.
+  if (shape !== team.shape && pending) landPending(performance.now());
+  const rich = fromHex(form.color);
+  const recoloured = rich.join() !== team.rich.join();
+  TEAMS[t] = {
+    name: form.name.trim().slice(0, NAME_MAX) || defaultTeams()[t].name,
+    shape,
+    rich,
+    bright: recoloured ? brightFrom(rich) : team.bright,
+  };
+  loadForms();
+  teamsChanged();
+  clearTimeout(commitTimer);
+  if (settling) commitTimer = window.setTimeout(commitTeams, 300);
+  else commitTeams();
+}
+
+const teamsFolder = gui.addFolder('Teams');
+const teamFolders = TEAMS.map((_, t) => {
+  const folder = teamsFolder.addFolder(TEAMS[t].name);
+  const form = forms[t];
+  folder.add(form, 'name').onFinishChange(() => editTeam(t));
+  folder.addColor(form, 'color').name('colour').onChange(() => editTeam(t, true));
+  folder.add(form, 'stamp', [...Object.values(BUILTIN_STAMPS), CUSTOM_STAMP]).onChange(() => editTeam(t));
+  folder
+    .add(form, 'custom')
+    .name('emoji or text')
+    .onFinishChange(() => {
+      if (form.custom.trim()) form.stamp = CUSTOM_STAMP;
+      editTeam(t);
+    });
+  folder.close();
+  return folder;
+});
+const colourNote = { text: '' };
+teamsFolder.add(colourNote, 'text').name('check').disable();
+teamsFolder
+  .add({ reset: () => { applyTeams(defaultTeams()); commitTeams(); } }, 'reset')
+  .name('Reset teams to defaults');
+teamsFolder.close();
 
 const capture = gui.addFolder('Replay and video');
 capture.add({ replay: () => startReplay(playback && replaying() ? playback.data : currentReplay()) }, 'replay').name('Replay this battle');
@@ -515,7 +668,16 @@ view.add({ rampTest }, 'rampTest').name('Colour ramp test');
 
 const tool = gui.addFolder('Click tool');
 tool.add(params, 'tool', TOOLS);
-tool.add(params, 'toolTeam', TEAMS.map((t) => t.name)).name('team');
+/** Dropdown entries for picking a team; duplicate names get a number so each stays selectable. */
+function teamOptions(): Record<string, number> {
+  const options: Record<string, number> = {};
+  TEAMS.forEach((team, t) => {
+    options[team.name in options ? `${team.name} (${t + 1})` : team.name] = t;
+  });
+  return options;
+}
+let toolTeamNames = TEAMS.map((t) => t.name).join('\n');
+let toolTeamCtl = tool.add(params, 'toolTeam', teamOptions()).name('team');
 tool.add(params, 'brushRadius', 0, 8, 1).name('brush radius');
 tool.add(params, 'brushAmount', 0.25, 20, 0.25).name('brush units per cell');
 tool.close();

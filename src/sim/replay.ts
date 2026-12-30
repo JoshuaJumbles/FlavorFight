@@ -1,6 +1,7 @@
 import type { Neighbors } from './flow';
 import type { Grid } from './grid';
 import type { Team } from './teams';
+import type { Projectile } from './volley';
 
 /** Settings that can change mid-battle and affect the simulation. */
 export interface LiveParams {
@@ -27,7 +28,17 @@ export interface BattleParams extends LiveParams {
  * events at the same steps reproduces the battle exactly.
  */
 export type ReplayEvent =
-  | { step: number; type: 'round'; team: number; left: number; top: number; cells: number; total: number }
+  | {
+      step: number;
+      type: 'round';
+      team: number;
+      total: number;
+      /** Every projectile of the round. Absent in older replays, which give one stamp's position instead. */
+      shots?: Projectile[];
+      left?: number;
+      top?: number;
+      cells?: number;
+    }
   | { step: number; type: 'stamp'; team: number; left: number; top: number; cells: number; total: number }
   | { step: number; type: 'paint'; team: number; cx: number; cy: number; radius: number; amount: number }
   | { step: number; type: 'ramp'; max: number }

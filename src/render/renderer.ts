@@ -1,4 +1,4 @@
-import type { RoundPlan } from '../sim/game';
+import type { Stamp } from '../sim/shapes';
 import { Grid, NEUTRAL, SUB } from '../sim/grid';
 import { TEAMS } from '../sim/teams';
 import { cellColor } from './colors';
@@ -88,46 +88,24 @@ export class Renderer {
     }
   }
 
-  /**
-   * Draw a round's shape on its way to the board. `t` runs 0..1. It enters
-   * from its team's side of the board on a shallow arc, accelerating into the landing spot.
-   */
-  drawFlying(grid: Grid, plan: RoundPlan, t: number): void {
+  /** Draw a projectile in flight, with its footprint's top-left corner at (x, y) in cells. */
+  drawShape(stamp: Stamp, x: number, y: number, team: number, alpha: number): void {
     const { ctx, cell } = this;
-    const { stamp, team, left, top } = plan;
-    const p = Math.max(0, Math.min(1, t));
-    const ease = p * p;
-    // Entry side by team: left, right, top, bottom.
-    const side = team % 4;
-    let startX = left;
-    let startY = top;
-    if (side === 0) startX = -stamp.size - 1;
-    else if (side === 1) startX = grid.cols + 1;
-    else if (side === 2) startY = -stamp.size - 1;
-    else startY = grid.rows + 1;
-    const arc = Math.sin(Math.PI * p) * 5;
-    const x = startX + (left - startX) * ease - (side >= 2 ? arc : 0);
-    const y = startY + (top - startY) * ease - (side < 2 ? arc : 0);
     const [r, g, b] = TEAMS[team].bright;
-    ctx.fillStyle = `rgba(${r},${g},${b},${0.55 + 0.45 * p})`;
+    ctx.fillStyle = `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha))})`;
     for (const [dx, dy] of stamp.cells) {
       ctx.fillRect(Math.round((x + dx) * cell), Math.round((y + dy) * cell), cell, cell);
     }
   }
 
   /** Fading white flash over a shape that has just landed. `strength` runs 1..0. */
-  drawFlash(plan: RoundPlan, strength: number): void {
+  drawFlash(stamp: Stamp, left: number, top: number, strength: number): void {
     const { ctx, cell } = this;
     const s = Math.max(0, Math.min(1, strength));
     ctx.fillStyle = `rgba(255,255,255,${0.85 * s * s})`;
     const grow = Math.round(cell * 0.25 * s);
-    for (const [dx, dy] of plan.stamp.cells) {
-      ctx.fillRect(
-        (plan.left + dx) * cell - grow,
-        (plan.top + dy) * cell - grow,
-        cell + grow * 2,
-        cell + grow * 2,
-      );
+    for (const [dx, dy] of stamp.cells) {
+      ctx.fillRect((left + dx) * cell - grow, (top + dy) * cell - grow, cell + grow * 2, cell + grow * 2);
     }
   }
 

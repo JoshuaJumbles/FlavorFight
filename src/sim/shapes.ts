@@ -1,5 +1,5 @@
-export type ShapeName = 'heart' | 'bolt' | 'star';
-export const SHAPE_NAMES: readonly ShapeName[] = ['heart', 'bolt', 'star'];
+export type ShapeName = 'heart' | 'bolt' | 'star' | 'blob';
+export const SHAPE_NAMES: readonly ShapeName[] = ['heart', 'bolt', 'star', 'blob'];
 
 /**
  * A custom shape stored as an n × n bitmap ('1' = inside), e.g. the outline
@@ -87,7 +87,10 @@ const star = polygon(
   }),
 );
 
-const SHAPES: Record<ShapeName, Inside> = { heart, bolt, star };
+/** A plain round drop. */
+const blob: Inside = (u, v) => (u - 0.5) ** 2 + (v - 0.5) ** 2 <= 0.25;
+
+const SHAPES: Record<ShapeName, Inside> = { heart, bolt, star, blob };
 
 /** A rasterized shape: which cells of a size × size box it covers. */
 export interface Stamp {
@@ -135,7 +138,7 @@ export function stampForArea(shape: Shape, targetCells: number, maxSize: number)
   const key = `${shapeKey(shape)}:${targetCells}:${maxSize}`;
   let best = areaCache.get(key);
   if (best) return best;
-  for (let size = 3; size <= Math.max(3, maxSize); size++) {
+  for (let size = 1; size <= Math.max(1, maxSize); size++) {
     const candidate = rasterize(shape, size);
     if (candidate.cells.length === 0) continue;
     if (!best || Math.abs(candidate.cells.length - targetCells) < Math.abs(best.cells.length - targetCells)) {

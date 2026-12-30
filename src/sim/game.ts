@@ -3,14 +3,6 @@ import { Rng } from './rng';
 import { stampForArea, type Stamp } from './shapes';
 import { MAX_TEAMS, MIN_TEAMS, TEAMS } from './teams';
 
-/** A round that has been decided but not yet stamped onto the board. */
-export interface RoundPlan {
-  team: number;
-  stamp: Stamp;
-  left: number;
-  top: number;
-}
-
 /** One battle: the board plus the bookkeeping for rounds and conservation. */
 export class Game {
   readonly grid: Grid;
@@ -62,20 +54,16 @@ export class Game {
     return stampForArea(TEAMS[team].shape, targetCells, Math.min(this.grid.cols, this.grid.rows));
   }
 
-  /** Decide where a round winner's shape will land (seeded random), without stamping yet. */
-  planRound(team: number, targetCells: number): RoundPlan {
-    const stamp = this.stampFor(team, targetCells);
-    const left = this.rng.int(this.grid.cols - stamp.size + 1);
-    const top = this.rng.int(this.grid.rows - stamp.size + 1);
-    return { team, stamp, left, top };
+  /** A round blob covering about `targetCells` cells. */
+  blobFor(targetCells: number): Stamp {
+    return stampForArea('blob', targetCells, Math.min(this.grid.cols, this.grid.rows));
   }
 
-  /** Land a planned round: stamp the flavor and record the win. */
-  commitRound(plan: RoundPlan, total: number): void {
-    this.stamp(plan.team, plan.left, plan.top, plan.stamp, total);
-    this.wins[plan.team]++;
+  /** Record that a team won a round. Its flavor is delivered separately, as its volley lands. */
+  countRound(team: number): void {
+    this.wins[team]++;
     this.round++;
-    this.lastWinner = plan.team;
+    this.lastWinner = team;
   }
 
   /** Pick the next round's winner at random: a coin flip for two teams, an even draw for more. */

@@ -1,9 +1,11 @@
 import GUI from 'lil-gui';
 import { NEUTRAL, SUB } from './sim/grid';
 import { Flow, type Neighbors } from './sim/flow';
-import { Game, type RoundPlan } from './sim/game';
+import { Game } from './sim/game';
 import { hashGrid, parseReplay, type BattleParams, type LiveParams, type Replay, type ReplayEvent } from './sim/replay';
-import { rasterize, type Shape, type ShapeName } from './sim/shapes';
+import { rasterize, type Shape, type ShapeName, type Stamp } from './sim/shapes';
+import { presetNameOf, presetStyle, sanitizeStyle, STYLE_LIMITS, THROW_PRESETS } from './sim/throw';
+import { cleanVolley, planVolley, projectileAt, projectileStamp, singleStampVolley, type Volley } from './sim/volley';
 import { brightFrom, defaultTeams, NAME_MAX, setTeams, snapshotTeams, TEAMS, type Rgb, type Team } from './sim/teams';
 import { glyphMask } from './render/glyph';
 import { VideoRecorder, type HudState } from './render/recorder';
@@ -64,13 +66,14 @@ let simSteps = 0;
 let winner = -1;
 /** When the board last came to rest (ms), or -1 while it is flowing. */
 let restSince = -1;
-/** A decided round whose shape is still flying in. */
-let pending: { plan: RoundPlan; start: number; cells: number; total?: number } | null = null;
-/** The stamp that just landed, for the impact flash. */
-let flash: { plan: RoundPlan; start: number } | null = null;
+/** A round whose projectiles are still in the air. Overflow waits until they have all landed. */
+let volley: { plan: Volley; start: number; stamps: Stamp[]; landed: boolean[]; remaining: number } | null = null;
+/** Shapes that just landed, for their impact flashes. */
+let flashes: Array<{ stamp: Stamp; left: number; top: number; start: number; ms: number }> = [];
 /** Overflow is held until this time (ms) so a fresh stamp can be read before it melts. */
 let holdUntil = 0;
 const FLASH_MS = 300;
+const SPLASH_FLASH_MS = 160;
 let dirty = true;
 
 const liveParams = (): LiveParams => ({
@@ -115,8 +118,8 @@ function reset(): void {
   simSteps = 0;
   winner = -1;
   restSince = -1;
-  pending = null;
-  flash = null;
+  volley = null;
+  flashes = [];
   holdUntil = 0;
   log = newLog();
   lastLive = liveParams();
@@ -199,6 +202,8 @@ const flowOptions = () => ({ capSub: params.cap * SUB, rate: params.flowRate, ne
 
 /** Advance the overflow by up to `count` steps. Returns false once the board is at rest. */
 function advance(count: number): boolean {
+  // Overflow waits while a volley is in the air, so a round always lands on one exact step.
+  if (volley) return true;
   if (playback && replaying()) {
     // Never run past the step at which the next recorded event happened.
     const { data, index } = playback;
@@ -220,28 +225,78 @@ function settle(): void {
 const deliverySub = (): number => Math.round(params.delivery * SUB);
 const toolTeam = (): number => params.toolTeam;
 
-/** Start a round for a team: its shape flies in, then lands. One round at a time. */
+/** Start a round for a team: its volley flies in, then lands piece by piece. One round at a time. */
 function winRound(team: number): void {
-  if (winner >= 0 || pending || replaying()) return;
-  pending = { plan: game.planRound(team, params.shapeCells), start: performance.now(), cells: params.shapeCells };
-  if (params.flyIn <= 0) landPending(pending.start);
+  if (winner >= 0 || volley || replaying()) return;
+  startVolley(planVolley(game, team, TEAMS[team].style, deliverySub(), params.shapeCells), performance.now());
 }
 
 function coinFlip(): void {
-  if (winner >= 0 || pending || replaying()) return;
+  if (winner >= 0 || volley || replaying()) return;
   winRound(game.flipTeam());
 }
 
-function landPending(now: number): void {
-  if (!pending) return;
-  const { plan, cells } = pending;
-  const total = pending.total ?? deliverySub();
-  game.commitRound(plan, total);
-  record({ step: simSteps, type: 'round', team: plan.team, left: plan.left, top: plan.top, cells, total });
-  flash = { plan: pending.plan, start: now };
-  holdUntil = now + params.hold;
-  pending = null;
+function startVolley(plan: Volley, now: number): void {
+  game.countRound(plan.team);
+  record({ step: simSteps, type: 'round', team: plan.team, total: plan.total, shots: plan.shots });
+  volley = {
+    plan,
+    start: now,
+    stamps: plan.shots.map((p) => projectileStamp(game, plan.team, p)),
+    landed: plan.shots.map(() => false),
+    remaining: plan.shots.length,
+  };
   dirty = true;
+  if (params.flyIn <= 0 || plan.shots.length === 0) finishVolley(now);
+}
+
+/** Put one projectile's flavor on the board where it lands. */
+function landShot(i: number, now: number): void {
+  if (!volley || volley.landed[i]) return;
+  const shot = volley.plan.shots[i];
+  const stamp = volley.stamps[i];
+  game.stamp(volley.plan.team, shot.land[0], shot.land[1], stamp, shot.amount);
+  // game.stamp keeps the shape on the board, so flash where it really went.
+  const left = Math.max(0, Math.min(game.grid.cols - stamp.size, shot.land[0]));
+  const top = Math.max(0, Math.min(game.grid.rows - stamp.size, shot.land[1]));
+  flashes.push({ stamp, left, top, start: now, ms: shot.splash ? SPLASH_FLASH_MS : FLASH_MS });
+  volley.landed[i] = true;
+  volley.remaining--;
+  dirty = true;
+}
+
+/** Land everything still in the air and let the overflow resume after the hold. */
+function finishVolley(now: number): void {
+  if (!volley) return;
+  volley.plan.shots.forEach((_, i) => landShot(i, now));
+  volley = null;
+  holdUntil = now + params.hold;
+  dirty = true;
+}
+
+/** How far through the volley we are, in fly-in units. */
+const volleyTime = (now: number): number => (volley ? (now - volley.start) / Math.max(1, params.flyIn) : 0);
+
+function volleyTick(now: number): void {
+  if (!volley) return;
+  const t = volleyTime(now);
+  volley.plan.shots.forEach((shot, i) => {
+    if (t >= shot.launch + shot.flight) landShot(i, now);
+  });
+  if (volley.remaining <= 0) finishVolley(now);
+}
+
+function drawVolley(now: number): void {
+  if (!volley) return;
+  const t = volleyTime(now);
+  const { plan, stamps, landed } = volley;
+  plan.shots.forEach((shot, i) => {
+    if (landed[i] || t < shot.launch) return;
+    const p = (t - shot.launch) / Math.max(0.0001, shot.flight);
+    const stamp = stamps[i];
+    const [x, y] = projectileAt(shot, p, game.grid.cols - stamp.size, game.grid.rows - stamp.size);
+    renderer.drawShape(stamp, x, y, plan.team, shot.splash ? 0.9 : 0.55 + 0.45 * p);
+  });
 }
 
 /** Debug pattern: each team's half ramps from empty at the centre to the top of the colour ramp at the edge. */
@@ -268,7 +323,7 @@ function doRamp(max: number): void {
 }
 
 function paint(cx: number, cy: number): void {
-  if (replaying()) return;
+  if (replaying() || volley) return;
   const amount = Math.round(params.brushAmount * SUB);
   record({ step: simSteps, type: 'paint', team: toolTeam(), cx, cy, radius: params.brushRadius, amount });
   doPaint(toolTeam(), cx, cy, params.brushRadius, amount);
@@ -288,7 +343,7 @@ function doPaint(team: number, cx: number, cy: number, r: number, amount: number
 
 /** Stamp the tool team's shape centred on a cell (does not count as a round). */
 function stampAt(cx: number, cy: number): void {
-  if (replaying()) return;
+  if (replaying() || volley) return;
   const team = toolTeam();
   const half = Math.floor(game.stampFor(team, params.shapeCells).size / 2);
   const event = { team, left: cx - half, top: cy - half, cells: params.shapeCells, total: deliverySub() };
@@ -329,9 +384,11 @@ function startReplay(data: Replay): void {
 function applyEvent(event: ReplayEvent, now: number): void {
   switch (event.type) {
     case 'round': {
-      const plan = { team: event.team, stamp: game.stampFor(event.team, event.cells), left: event.left, top: event.top };
-      pending = { plan, start: now, cells: event.cells, total: event.total };
-      if (params.flyIn <= 0) landPending(now);
+      const team = Math.max(0, Math.min(TEAMS.length - 1, Math.round(event.team)));
+      const plan = event.shots
+        ? cleanVolley(team, event.total, event.shots, game.grid.size)
+        : singleStampVolley(team, event.left ?? 0, event.top ?? 0, event.cells ?? params.shapeCells, event.total);
+      startVolley(plan, now);
       break;
     }
     case 'stamp':
@@ -360,7 +417,7 @@ function applyEvent(event: ReplayEvent, now: number): void {
 
 /** Feed recorded events back in at the steps they originally happened. */
 function playbackTick(now: number): void {
-  if (!playback || playback.status !== 'playing' || pending) return;
+  if (!playback || playback.status !== 'playing' || volley) return;
   const { data } = playback;
   const finish = (status: 'verified' | 'mismatch' | 'done'): void => {
     playback!.status = status;
@@ -376,7 +433,7 @@ function playbackTick(now: number): void {
     }
     playback.index++;
     applyEvent(event, now);
-    if (pending) return;
+    if (volley) return;
   }
   const { final } = data;
   if (!final) finish('done');
@@ -512,7 +569,8 @@ round.add({ reset }, 'reset').name('Reset battle');
 
 // --- Team editor ---
 
-const BUILTIN_STAMPS: Record<ShapeName, string> = { heart: 'Heart', bolt: 'Bolt', star: 'Star' };
+const BUILTIN_STAMPS: Record<ShapeName, string> = { heart: 'Heart', bolt: 'Bolt', star: 'Star', blob: 'Blob' };
+const CUSTOM_THROW = 'Custom';
 const CUSTOM_STAMP = 'Custom (emoji or text)';
 const NEUTRAL_RGB: Rgb = [58, 58, 66];
 
@@ -521,13 +579,22 @@ const fromHex = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i,
 const colourGap = (a: Rgb, b: Rgb): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /** What the editor fields currently show for each team. */
-const forms = TEAMS.map(() => ({ name: '', color: '#000000', stamp: BUILTIN_STAMPS.heart, custom: '' }));
+const forms = TEAMS.map((team) => ({
+  name: '',
+  color: '#000000',
+  stamp: BUILTIN_STAMPS.heart,
+  custom: '',
+  preset: CUSTOM_THROW,
+  style: { ...team.style },
+}));
 
 function loadForms(): void {
   TEAMS.forEach((team, t) => {
     const form = forms[t];
     form.name = team.name;
     form.color = toHex(team.rich);
+    Object.assign(form.style, team.style);
+    form.preset = presetNameOf(team.style) ?? CUSTOM_THROW;
     if (typeof team.shape === 'string') {
       form.stamp = BUILTIN_STAMPS[team.shape];
     } else {
@@ -594,8 +661,8 @@ function editTeam(t: number, settling = false): void {
   } else {
     shape = (Object.keys(BUILTIN_STAMPS) as ShapeName[]).find((k) => BUILTIN_STAMPS[k] === form.stamp) ?? team.shape;
   }
-  // A shape already flying in was planned with the old stamp, so land it first.
-  if (shape !== team.shape && pending) landPending(performance.now());
+  // Anything already in the air was planned with the old stamp, so land it first.
+  if (shape !== team.shape && volley) finishVolley(performance.now());
   const rich = fromHex(form.color);
   const recoloured = rich.join() !== team.rich.join();
   TEAMS[t] = {
@@ -603,12 +670,31 @@ function editTeam(t: number, settling = false): void {
     shape,
     rich,
     bright: recoloured ? brightFrom(rich) : team.bright,
+    style: team.style,
   };
   loadForms();
   teamsChanged();
   clearTimeout(commitTimer);
   if (settling) commitTimer = window.setTimeout(commitTeams, 300);
   else commitTeams();
+}
+
+/** Apply a team's throw controls: a whole preset, or the individual sliders. */
+function editThrow(t: number, fromPreset: boolean): void {
+  if (replaying()) {
+    loadForms();
+    refreshGui();
+    return;
+  }
+  const form = forms[t];
+  const style =
+    fromPreset && form.preset !== CUSTOM_THROW ? presetStyle(form.preset) : sanitizeStyle(form.style, TEAMS[t].style);
+  TEAMS[t] = { ...TEAMS[t], style };
+  loadForms();
+  refreshGui();
+  // Throw style only shapes future rounds, so saving can wait until the slider settles.
+  clearTimeout(commitTimer);
+  commitTimer = window.setTimeout(commitTeams, 300);
 }
 
 const teamsFolder = gui.addFolder('Teams');
@@ -625,6 +711,20 @@ const teamFolders = TEAMS.map((_, t) => {
       if (form.custom.trim()) form.stamp = CUSTOM_STAMP;
       editTeam(t);
     });
+  const toss = folder.addFolder('Throw');
+  const change = (): void => editThrow(t, false);
+  const L = STYLE_LIMITS;
+  toss.add(form, 'preset', [...Object.keys(THROW_PRESETS), CUSTOM_THROW]).name('style').onChange(() => editThrow(t, true));
+  toss.add(form.style, 'shots', L.shots[0], L.shots[1], 1).name('shots per round').onChange(change);
+  toss.add(form.style, 'shotBody', ['stamp', 'blob']).name('shot shape').onChange(change);
+  toss.add(form.style, 'spread', L.spread[0], L.spread[1], 1).name('burst spread (cells)').onChange(change);
+  toss.add(form.style, 'stagger', L.stagger[0], L.stagger[1], 0.02).name('burst stagger').onChange(change);
+  toss.add(form.style, 'splashShare', L.splashShare[0], L.splashShare[1], 0.05).name('splash share').onChange(change);
+  toss.add(form.style, 'splashCount', L.splashCount[0], L.splashCount[1], 1).name('droplets per shot').onChange(change);
+  toss.add(form.style, 'splashBody', ['stamp', 'blob']).name('droplet shape').onChange(change);
+  toss.add(form.style, 'splashReach', L.splashReach[0], L.splashReach[1], 1).name('splash reach (cells)').onChange(change);
+  toss.add(form.style, 'splashCone', L.splashCone[0], L.splashCone[1], 10).name('splash fan (degrees)').onChange(change);
+  toss.add(form.style, 'wall', ['splat', 'bounce']).name('at the wall').onChange(change);
   folder.close();
   return folder;
 });
@@ -783,7 +883,7 @@ function updateLead(): void {
  * check for a winner; otherwise (in auto play) pause briefly, flip, and stamp.
  */
 function battleTick(now: number): void {
-  if (pending) {
+  if (volley) {
     restSince = -1;
     return;
   }
@@ -811,9 +911,9 @@ function battleTick(now: number): void {
 }
 
 function frame(now: number): void {
-  if (pending && now - pending.start >= params.flyIn) landPending(now);
-  if (flash && now - flash.start >= FLASH_MS) {
-    flash = null;
+  volleyTick(now);
+  if (flashes.length > 0) {
+    flashes = flashes.filter((f) => now - f.start < f.ms);
     dirty = true;
   }
   playbackTick(now);
@@ -827,12 +927,12 @@ function frame(now: number): void {
   if (params.running && now >= holdUntil) advance(params.stepsPerFrame);
   battleTick(now);
   if (recordUntilWin && winner >= 0 && !stopTimer) stopTimer = window.setTimeout(() => void stopRecording(), 2500);
-  if (pending || flash) dirty = true;
+  if (volley) dirty = true;
   if (dirty) {
     dirty = false;
     renderer.draw(game.grid, params);
-    if (flash) renderer.drawFlash(flash.plan, 1 - (now - flash.start) / FLASH_MS);
-    if (pending) renderer.drawFlying(game.grid, pending.plan, (now - pending.start) / Math.max(1, params.flyIn));
+    for (const f of flashes) renderer.drawFlash(f.stamp, f.left, f.top, 1 - (now - f.start) / f.ms);
+    drawVolley(now);
     updateStatus();
     updateLead();
   }

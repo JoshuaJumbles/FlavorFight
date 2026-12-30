@@ -1,4 +1,5 @@
 import { isShape, type Shape } from './shapes';
+import { presetStyle, sanitizeStyle, type ThrowStyle } from './throw';
 
 export type Rgb = readonly [number, number, number];
 
@@ -10,14 +11,16 @@ export interface Team {
   rich: Rgb;
   /** Colour an oversaturated cell tends toward. */
   bright: Rgb;
+  /** How this team throws its flavor onto the board. */
+  style: ThrowStyle;
 }
 
 export const NAME_MAX = 16;
 
 const DEFAULTS: readonly Team[] = [
-  { name: 'Jelly', shape: 'heart', rich: [132, 44, 232], bright: [240, 224, 255] },
-  { name: 'Marmalade', shape: 'bolt', rich: [255, 132, 20], bright: [255, 240, 214] },
-  { name: 'Jam', shape: 'star', rich: [204, 22, 88], bright: [255, 222, 232] },
+  { name: 'Jelly', shape: 'heart', rich: [132, 44, 232], bright: [240, 224, 255], style: presetStyle('Splashy stamp') },
+  { name: 'Marmalade', shape: 'bolt', rich: [255, 132, 20], bright: [255, 240, 214], style: presetStyle('Burst') },
+  { name: 'Jam', shape: 'star', rich: [204, 22, 88], bright: [255, 222, 232], style: presetStyle('Big blob') },
 ];
 
 const clone = (team: Team): Team => JSON.parse(JSON.stringify(team)) as Team;
@@ -27,7 +30,7 @@ export const defaultTeams = (): Team[] => DEFAULTS.map(clone);
 /**
  * Every team that can take part. Teams are identified by index into this
  * list, and cells store `index + 1` as their owner so 0 can mean "neutral".
- * The entries can be edited (name, colour, shape); the list length is fixed.
+ * The entries can be edited (name, colour, shape, throw style); the list length is fixed.
  */
 export const TEAMS: Team[] = defaultTeams();
 
@@ -56,6 +59,7 @@ export function setTeams(saved: unknown): void {
       shape: isShape(t.shape) ? clone({ ...fallback, shape: t.shape }).shape : fallback.shape,
       rich,
       bright: isRgb(t.bright) ? ([...t.bright].map(Math.round) as unknown as Rgb) : brightFrom(rich),
+      style: sanitizeStyle(t.style, fallback.style),
     };
   });
 }

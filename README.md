@@ -9,6 +9,14 @@ npm install
 npm run dev
 ```
 
+## Deploy
+
+The site is live at https://jellyvsjam.com, served by Cloudflare. Every merge to `main` publishes it through the `Deploy` GitHub workflow. To publish by hand:
+
+```bash
+npm run deploy
+```
+
 ## Play
 
 Open the debug panel on the right:

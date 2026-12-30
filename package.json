@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "build": "tsc --noEmit && cf build",
+    "preview": "vite preview",
+    "deploy": "npm run build && cf deploy --prebuilt"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
+    "cf": "^1.4.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },

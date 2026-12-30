@@ -9,6 +9,14 @@ npm install
 npm run dev
 ```
 
+## Deploy
+
+The site is served by Cloudflare at https://flavorfight.total-tossup-live-worker.workers.dev (jellyvsjam.com to follow). Every merge to `main` publishes it through the `Deploy` GitHub workflow. To publish by hand:
+
+```bash
+npm run deploy
+```
+
 ## Play
 
 Open the debug panel on the right:

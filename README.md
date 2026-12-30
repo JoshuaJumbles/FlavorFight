@@ -11,7 +11,7 @@ npm run dev
 
 ## Deploy
 
-The site is live at https://jellyvsjam.com, served by Cloudflare. Every merge to `main` publishes it through the `Deploy` GitHub workflow. To publish by hand:
+The site is served by Cloudflare at https://flavorfight.total-tossup-live-worker.workers.dev (jellyvsjam.com to follow). Every merge to `main` publishes it through the `Deploy` GitHub workflow. To publish by hand:
 
 ```bash
 npm run deploy

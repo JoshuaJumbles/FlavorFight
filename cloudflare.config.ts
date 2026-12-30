@@ -5,7 +5,8 @@ export default {
   worker: {
     name: 'flavorfight',
     compatibilityDate: '2026-12-17',
-    domains: ['jellyvsjam.com', 'www.jellyvsjam.com'],
+    // Add `domains: ['jellyvsjam.com', 'www.jellyvsjam.com']` here once the domain is on the Cloudflare account.
+    workersDev: true,
     observability: {
       enabled: true,
     },
